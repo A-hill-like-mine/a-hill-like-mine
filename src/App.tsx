@@ -1,0 +1,426 @@
+import { useEffect, useMemo, useState } from "react";
+import { Bike, ExternalLink, Eye, Footprints, Mountain, Video } from "lucide-react";
+import {
+  buildCombinedSession,
+  ClimbProfile,
+  matchLocalHills,
+  Sport,
+  TARGET_CLIMBS,
+} from "./data/climbs";
+import { ElevationChart } from "./components/ElevationChart";
+
+interface HealthResponse {
+  ok: boolean;
+  orianeConnected: boolean;
+}
+
+interface OrianeClip {
+  id: string;
+  platform: string;
+  platformId: string;
+  creatorHandle: string;
+  creatorName: string;
+  viewsCount: number | null;
+  likesCount: number | null;
+  publishedAt: string | null;
+  caption: string;
+  thumbnailUrl: string;
+  sourceUrl: string;
+}
+
+const SPORTS: { id: Sport; label: string }[] = [
+  { id: "cycling", label: "Cycling" },
+  { id: "running", label: "Trail running" },
+  { id: "hiking", label: "Hiking" },
+];
+
+function formatViews(n: number | null): string {
+  if (n === null || Number.isNaN(n)) return "Views unavailable";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M views`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K views`;
+  return `${n} views`;
+}
+
+function formatDate(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function formatPlatform(p: string): string {
+  const lower = p.toLowerCase();
+  if (lower === "tiktok") return "TikTok";
+  if (lower === "instagram") return "Instagram";
+  if (lower === "youtube") return "YouTube";
+  return p;
+}
+
+function ClipFeedPanel({
+  title,
+  climb,
+  orianeConnected,
+}: {
+  title: string;
+  climb: ClimbProfile;
+  orianeConnected: boolean;
+}) {
+  const [clips, setClips] = useState<OrianeClip[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!orianeConnected) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    const params = new URLSearchParams({
+      q: climb.orianeQuery,
+      hashtag: climb.orianeHashtag,
+      limit: "3",
+    });
+
+    fetch(`/api/oriane/clips?${params.toString()}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Could not load clips");
+        return data.clips as OrianeClip[];
+      })
+      .then((items) => {
+        if (!cancelled) setClips(items);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load clips");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [climb.id, climb.orianeQuery, climb.orianeHashtag, orianeConnected]);
+
+  return (
+    <div className="card oriane-slot">
+      <div>
+        <h3>{title}</h3>
+        <p className="muted">
+          Live Oriane footage for <strong>{climb.name}</strong> — real creator, platform, views, and
+          date.
+        </p>
+      </div>
+
+      {!orianeConnected ? (
+        <div className="empty-feed">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+            <Video size={17} />
+            Waiting for Oriane key
+          </div>
+          <p className="muted">
+            Once your Oriane key is added, this panel queries live Instagram, TikTok, and YouTube
+            clips for &ldquo;{climb.orianeQuery}&rdquo;.
+          </p>
+        </div>
+      ) : loading ? (
+        <div className="empty-feed">
+          <p className="muted">Searching Oriane for real {climb.name} footage...</p>
+        </div>
+      ) : error ? (
+        <div className="empty-feed">
+          <p className="muted">{error}</p>
+        </div>
+      ) : clips.length === 0 ? (
+        <div className="empty-feed">
+          <p className="muted">No public social clips returned for &ldquo;{climb.orianeQuery}&rdquo;.</p>
+        </div>
+      ) : (
+        <div className="clip-list">
+          {clips.map((clip) => (
+            <a
+              key={clip.id}
+              className="clip-card"
+              href={clip.sourceUrl || "#"}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {clip.thumbnailUrl ? (
+                <img
+                  className="clip-thumb"
+                  src={clip.thumbnailUrl}
+                  alt={`${climb.name} clip by ${clip.creatorName}`}
+                  loading="lazy"
+                />
+              ) : (
+                <div className="clip-thumb clip-thumb-empty">
+                  <Video size={18} />
+                </div>
+              )}
+              <div className="clip-body">
+                <div className="clip-meta-top">
+                  <span className="platform-tag">{formatPlatform(clip.platform)}</span>
+                  <span className="clip-creator">
+                    @{clip.creatorHandle || clip.creatorName}
+                  </span>
+                </div>
+                <p className="clip-caption">
+                  {clip.caption ? clip.caption.slice(0, 95) : climb.name}
+                  {clip.caption && clip.caption.length > 95 ? "..." : ""}
+                </p>
+                <div className="clip-meta-bottom">
+                  <span className="clip-stat">
+                    <Eye size={13} />
+                    {formatViews(clip.viewsCount)}
+                  </span>
+                  {clip.publishedAt && <span>{formatDate(clip.publishedAt)}</span>}
+                  {clip.sourceUrl && (
+                    <span className="clip-open">
+                      Open <ExternalLink size={12} />
+                    </span>
+                  )}
+                </div>
+              </div>
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function App() {
+  const [sport, setSport] = useState<Sport>("cycling");
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+
+  const availableTargets = useMemo(
+    () => TARGET_CLIMBS.filter((c) => c.sports.includes(sport)),
+    [sport]
+  );
+
+  const [targetId, setTargetId] = useState<string>(TARGET_CLIMBS[0].id);
+
+  const target = useMemo(() => {
+    return (
+      availableTargets.find((c) => c.id === targetId) ??
+      availableTargets[0] ??
+      TARGET_CLIMBS[0]
+    );
+  }, [availableTargets, targetId]);
+
+  const localMatches = useMemo(() => matchLocalHills(target, sport), [target, sport]);
+  const [selectedLocalId, setSelectedLocalId] = useState<string>(localMatches[0]?.hill.id ?? "");
+
+  const selectedLocal = useMemo(() => {
+    return (
+      localMatches.find((m) => m.hill.id === selectedLocalId)?.hill ??
+      localMatches[0]?.hill ??
+      null
+    );
+  }, [localMatches, selectedLocalId]);
+
+  const sessionPlan = useMemo(() => buildCombinedSession(target, sport), [target, sport]);
+
+  useEffect(() => {
+    fetch("/api/health")
+      .then((res) => res.json())
+      .then((data: HealthResponse) => setHealth(data))
+      .catch(() => setHealth({ ok: false, orianeConnected: false }));
+  }, []);
+
+  const orianeConnected = Boolean(health?.orianeConnected);
+
+  return (
+    <div className="page">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">
+            <Mountain size={20} />
+          </div>
+          <div>
+            <h1>A Hill Like Mine</h1>
+            <p>See the climb you are preparing for, then train on local hills that match it</p>
+          </div>
+        </div>
+
+        <nav className="sport-switch" aria-label="Sport mode">
+          {SPORTS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`sport-btn ${sport === item.id ? "active" : ""}`}
+              onClick={() => setSport(item.id)}
+            >
+              {item.id === "cycling" && <Bike size={15} />}
+              {item.id === "running" && <Footprints size={15} />}
+              {item.id === "hiking" && <Mountain size={15} />}
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <div className="status-strip">
+        <div>
+          <span
+            className={`status-dot ${orianeConnected ? "ready" : "waiting"}`}
+            aria-hidden="true"
+          />
+          {orianeConnected
+            ? "Oriane live social video search is connected (results cached to conserve credits)."
+            : "Oriane video feed is ready to connect — add your Oriane key to load real social clips."}
+        </div>
+        <span className="muted">Gather the Feeds · Dubai 2026</span>
+      </div>
+
+      <section className="section">
+        <div className="section-header">
+          <div>
+            <div className="section-kicker">Flow 1 · Target climb</div>
+            <h2 className="section-title">Pick the climb you are preparing for</h2>
+          </div>
+        </div>
+
+        <div className="climb-pills">
+          {availableTargets.map((climb) => (
+            <button
+              key={climb.id}
+              type="button"
+              className={`climb-pill ${climb.id === target.id ? "active" : ""}`}
+              onClick={() => setTargetId(climb.id)}
+            >
+              {climb.name}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid-2">
+          <div className="card">
+            <h3>{target.name}</h3>
+            <p className="muted">
+              {target.location}, {target.country} · {target.surface}
+            </p>
+
+            <div className="stats-row">
+              <div className="stat">
+                <div className="stat-label">Distance</div>
+                <div className="stat-value">{target.distanceKm} km</div>
+              </div>
+              <div className="stat">
+                <div className="stat-label">Elevation</div>
+                <div className="stat-value">+{target.elevationGainM} m</div>
+              </div>
+              <div className="stat">
+                <div className="stat-label">Avg grade</div>
+                <div className="stat-value">{target.avgGradePct}%</div>
+              </div>
+              <div className="stat">
+                <div className="stat-label">Max grade</div>
+                <div className="stat-value">{target.maxGradePct}%</div>
+              </div>
+            </div>
+
+            <ElevationChart primary={target} comparison={selectedLocal} />
+          </div>
+
+          <ClipFeedPanel
+            title="Real race & trail footage"
+            climb={target}
+            orianeConnected={orianeConnected}
+          />
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-header">
+          <div>
+            <div className="section-kicker">Flow 2 · Local lookalikes (UAE)</div>
+            <h2 className="section-title">Compare real hills near home</h2>
+          </div>
+          <span className="muted">Click a local hill to overlay its elevation profile & load its clips</span>
+        </div>
+
+        <div className="grid-2">
+          <div className="local-stack">
+            {localMatches.map(({ hill, score, summary }) => (
+              <button
+                key={hill.id}
+                type="button"
+                className={`local-card ${selectedLocal?.id === hill.id ? "selected" : ""}`}
+                onClick={() => setSelectedLocalId(hill.id)}
+              >
+                <div className="local-card-top">
+                  <div>
+                    <h3>{hill.name}</h3>
+                    <p className="muted">
+                      {hill.location} · {hill.surface}
+                    </p>
+                  </div>
+                  <span className="match-badge">{score}% match</span>
+                </div>
+                <div className="muted">
+                  {hill.distanceKm} km · +{hill.elevationGainM} m · {hill.avgGradePct}% avg (max{" "}
+                  {hill.maxGradePct}%) · {summary}
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {selectedLocal && (
+            <ClipFeedPanel
+              title="Real local training clips"
+              climb={selectedLocal}
+              orianeConnected={orianeConnected}
+            />
+          )}
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-header">
+          <div>
+            <div className="section-kicker">Flow 3 · Combined session builder</div>
+            <h2 className="section-title">No single hill matches? Combine what is nearby</h2>
+          </div>
+          <span className="muted">
+            {sessionPlan.coveragePct}% of {target.name} elevation gain (+{sessionPlan.totalElevationM}{" "}
+            m over {sessionPlan.totalDistanceKm} km)
+          </span>
+        </div>
+
+        <div className="card">
+          <p className="muted">
+            Built automatically from available UAE climbs to mirror the steepness and total climb
+            of <strong>{target.name}</strong>.
+          </p>
+
+          <div className="session-blocks">
+            {sessionPlan.blocks.map((block) => (
+              <div key={block.label} className="block-card">
+                <span className="block-label">{block.label}</span>
+                <h3>
+                  {block.repeats} × {block.hill.name}
+                </h3>
+                <p className="muted">
+                  +{block.elevationGainM} m · {block.distanceKm} km · {block.hill.location}
+                </p>
+                <p className="muted">{block.purpose}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <footer className="footer">
+        <span>A Hill Like Mine · Gather the Feeds Dubai 2026</span>
+        <a
+          href="https://app.devin.ai/sessions/dee02bc31af14aad99d22d9c02186bac"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Request changes in Devin
+        </a>
+      </footer>
+    </div>
+  );
+}
