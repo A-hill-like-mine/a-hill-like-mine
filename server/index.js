@@ -120,6 +120,17 @@ const SPORT_WORDS = {
   hiking: /\b(hik\w*|trail\w*|summit\w*|trek\w*|climb\w*|peak|scrambl\w*|walk\w*)\b/i,
 };
 
+// Doing the sport, said in words: lets in posts with no sport hashtag
+const DOING_WORDS = {
+  cycling: /\b(rid(e|es|ing)|rode|cycl\w*|bike|biking|cyclists?|peloton|kom|strava|watts|saddle|cadence|ascent)\b/i,
+  running: /\b(trail ?run\w*|run(s|ning)?|ran|runners?|strava|pace|ultra)\b/i,
+  hiking: /\b(hik\w*|trek\w*|scrambl\w*|summit(ed|ing)?|trail ?head|walked up|climb\w*)\b/i,
+};
+// ...but not by car, bus or cable car
+// Adverts and business stories that happen to pass by the place
+const PROMO = /\b(invest\w*|brand|business|discount|giveaway|promo|use code|comment [A-Z]{3,}|link in (my )?bio)\b/i;
+const NOT_SELF_POWERED = /\b(driv\w*|drove|car|cars|bus|motorbike|motorcycle|cable ?car|cableway|chairlift)\b/i;
+
 const NEARBY_WORDS = {
   cycling: /\b(rid(e|ing)|rode|cycl\w*|bike ride|km)\b/i,
   running: /\b(trail ?run\w*|run(ning)?|ran)\b/i,
@@ -138,7 +149,12 @@ function nearlyEqual(a, b) {
 function isListicle(caption) {
   const pins = (caption.match(/📍/gu) || []).length;
   const bullets = (caption.match(/(^|\n)\s*(•|-|–|\d+[.)])\s/g) || []).length + (caption.match(/•/g) || []).length;
-  return pins >= 3 || bullets >= 3;
+  // "🪻 Gigondas: … 🪻 Mont Ventoux: …" or "see: … hike: … eat: …"
+  const leads = (caption.match(/(^|\n)\s*(\p{Extended_Pictographic})/gu) || []).map((m) => m.trim());
+  const sameEmoji = Math.max(0, ...Object.values(leads.reduce((n, e) => ({ ...n, [e]: (n[e] || 0) + 1 }), {})));
+  const labels = (caption.match(/(^|\n)\s*\p{L}+:\s/gu) || []).length;
+  const inlineLabels = (caption.match(/(^|\s)[a-z]+:\s/g) || []).length;
+  return pins >= 3 || bullets >= 3 || sameEmoji >= 3 || labels >= 4 || inlineLabels >= 5;
 }
 
 // News and driving posts are about the place, but not about going up it
@@ -380,7 +396,7 @@ app.get("/api/oriane/clips", async (req, res) => {
         const phrase = attempt[0];
         // The other apostrophe style gets its own search, so it adds posts without crowding out the usual ones
         const extra = apos(attempt).filter((v) => !attempt.includes(v));
-        const [byPhrase, byOtherApostrophe, byTag] = await Promise.all([
+        const [byPhrase, byOtherApostrophe, byTag, byWords] = await Promise.all([
           orianeSearch(apiKey, filters, op, 30),
           extra.length
             ? orianeSearch(apiKey, { ...filters, caption: { includesExactly: { values: extra, operator: "or" } } }, op, 30)
@@ -397,17 +413,29 @@ app.get("/api/oriane/clips", async (req, res) => {
                 20
               )
             : [],
+          sportHashtags
+            ? orianeSearch(apiKey, { caption: { includesExactly: { values: apos(attempt), operator: "or" } } }, "and", 40)
+            : [],
         ]);
+        // The sport word has to sit close to the place name, not elsewhere in a long travel caption
+        const nameRe = new RegExp(attempt[0].replace(/[’']/g, "'").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+        const described = byWords.filter((c) => {
+          const text = (c.caption || "").replace(/’/g, "'");
+          if (NOT_SELF_POWERED.test(text) || PROMO.test(text)) return false;
+          return [...text.matchAll(nameRe)].some((m) =>
+            DOING_WORDS[sport].test(text.slice(Math.max(0, m.index - 80), m.index + m[0].length + 80))
+          );
+        });
         const byCaption = [...byPhrase, ...byOtherApostrophe];
         const seen = new Set();
-        clips = [...byCaption, ...byTag]
+        clips = [...byCaption, ...described, ...byTag]
           .filter((c) => !seen.has(c.id) && seen.add(c.id))
           .filter((c) => aboutPlace(c, phrase, sport) && !OFF_TOPIC.test(c.caption || ""))
           .filter((c) => {
             const k = (c.caption || "").slice(0, 80).toLowerCase();
             return !k || (!seen.has(k) && seen.add(k));
           })
-          .filter((c) => !sportHashtags || byCaption.includes(c) || SPORT_WORDS[sport].test(c.caption))
+          .filter((c) => !sportHashtags || byCaption.includes(c) || described.includes(c) || SPORT_WORDS[sport].test(c.caption))
           .sort((x, y) => (y.viewsCount || 0) - (x.viewsCount || 0));
       } else {
         clips = await orianeSearch(apiKey, filters, op, limit);
