@@ -611,6 +611,7 @@ function InstallButton() {
   );
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   const phone = ios || /android|mobile/i.test(navigator.userAgent);
+  const safariDesktop = !phone && /safari/i.test(navigator.userAgent) && !/chrome|chromium|edg/i.test(navigator.userAgent);
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -626,7 +627,7 @@ function InstallButton() {
     };
   }, []);
 
-  if (installed || (!prompt && !phone)) return null;
+  if (installed) return null;
 
   const onClick = async () => {
     if (prompt) {
@@ -651,6 +652,23 @@ function InstallButton() {
               </li>
               <li>
                 Scroll down and tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.
+              </li>
+            </ol>
+          ) : !phone ? (
+            <ol>
+              <li>
+                Open this link on your phone and tap this button there.
+              </li>
+              <li>
+                {safariDesktop ? (
+                  <>
+                    On this Mac, Safari: <strong>File → Add to Dock</strong>.
+                  </>
+                ) : (
+                  <>
+                    On this computer, Chrome or Edge: the <strong>install</strong> icon at the right of the address bar.
+                  </>
+                )}
               </li>
             </ol>
           ) : (
