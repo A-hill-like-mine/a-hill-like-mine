@@ -158,56 +158,67 @@ app.get("/api/oriane/clips", async (req, res) => {
   const cacheKey = `${sport}|${q.toLowerCase()}|${hashtag.toLowerCase()}|${limit}`;
   const cached = clipCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
-    return res.json({ clips: cached.clips, cached: true });
+    return res.json({ clips: cached.clips, matchedQuery: cached.matchedQuery, cached: true });
   }
 
-  const filters = {};
-  if (captions.length) {
-    filters.caption = {
-      includesExactly: { values: captions, operator: "or" },
-    };
-  }
-  // Sport mode: the place must be named in the caption AND the post tagged with the sport
-  if (sportHashtags && captions.length) {
-    filters.hashtags = {
-      includesFuzzy: { values: sportHashtags, operator: "or" },
-    };
-  } else if (hashtag) {
-    filters.hashtags = {
-      includesFuzzy: { values: [hashtag], operator: "or" },
-    };
-  }
+  // A typed route like "Cathedral Peak South Africa" rarely appears word-for-word in captions,
+  // so for single-phrase searches retry with trailing words dropped ("Cathedral Peak").
+  const words = captions.length === 1 ? captions[0].split(/[\s,]+/).filter(Boolean) : [];
+  const attempts = [captions];
+  for (let n = words.length - 1; n >= 2; n--) attempts.push([words.slice(0, n).join(" ")]);
 
   try {
-    const upstream = await fetch(
-      `https://connect.oriane.xyz/rest/contents/search?limit=${limit}&projection=basic&sort=viewsCount:desc`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          operator: sportHashtags && captions.length ? "and" : "or",
-          filters,
-        }),
+    let clips = [];
+    let matchedQuery = q;
+    for (const attempt of attempts) {
+      const filters = {};
+      if (attempt.length) {
+        filters.caption = {
+          includesExactly: { values: attempt, operator: "or" },
+        };
       }
-    );
+      // Sport mode: the place must be named in the caption AND the post tagged with the sport
+      if (sportHashtags && attempt.length) {
+        filters.hashtags = {
+          includesFuzzy: { values: sportHashtags, operator: "or" },
+        };
+      } else if (hashtag) {
+        filters.hashtags = {
+          includesFuzzy: { values: [hashtag], operator: "or" },
+        };
+      }
 
-    if (!upstream.ok) {
-      const errText = await upstream.text();
-      return res.status(upstream.status).json({
-        error: "Oriane search failed.",
-        detail: errText.slice(0, 300),
-      });
+      const upstream = await fetch(
+        `https://connect.oriane.xyz/rest/contents/search?limit=${limit}&projection=basic&sort=viewsCount:desc`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            operator: sportHashtags && attempt.length ? "and" : "or",
+            filters,
+          }),
+        }
+      );
+
+      if (!upstream.ok) {
+        const errText = await upstream.text();
+        return res.status(upstream.status).json({
+          error: "Oriane search failed.",
+          detail: errText.slice(0, 300),
+        });
+      }
+
+      const payload = await upstream.json();
+      clips = (payload?.data?.results ?? []).map(normalizeClip);
+      matchedQuery = attempt.join(" | ");
+      if (clips.length) break;
     }
 
-    const payload = await upstream.json();
-    const raw = payload?.data?.results ?? [];
-    const clips = raw.map(normalizeClip);
-
-    clipCache.set(cacheKey, { cachedAt: Date.now(), clips });
-    return res.json({ clips, cached: false });
+    clipCache.set(cacheKey, { cachedAt: Date.now(), clips, matchedQuery });
+    return res.json({ clips, matchedQuery, cached: false });
   } catch (err) {
     return res.status(502).json({
       error: "Failed to reach Oriane API.",

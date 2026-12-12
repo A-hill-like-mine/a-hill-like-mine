@@ -824,3 +824,9 @@ body {
 .grid-2 {
   align-items: start;
 }
+
+.search-note {
+  margin-top: 6px;
+  color: var(--accent);
+  font-size: 13px;
+}

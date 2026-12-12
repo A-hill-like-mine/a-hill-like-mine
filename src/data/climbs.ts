@@ -236,23 +236,38 @@ export function buildCombinedSession(target: ClimbProfile, sport: Sport): Traini
   const longest = [...ranked].sort((a, b) => b.hill.distanceKm - a.hill.distanceKm)[0].hill;
 
   if (steepest.id === longest.id) {
-    const repeats = Math.max(1, Math.round(target.elevationGainM / steepest.elevationGainM));
-    const totalElevationM = repeats * steepest.elevationGainM;
-    const totalDistanceKm = +(repeats * steepest.distanceKm).toFixed(1);
+    const repeats = Math.max(1, Math.floor(target.elevationGainM / steepest.elevationGainM));
+    const mainGain = repeats * steepest.elevationGainM;
+    const blocks: SessionBlock[] = [
+      {
+        label: "Block 1 · Main climb repeats",
+        hill: steepest,
+        repeats,
+        elevationGainM: mainGain,
+        distanceKm: +(repeats * steepest.distanceKm).toFixed(1),
+        purpose: `Matches ${target.name} climbing load on the closest available local grade`,
+      },
+    ];
+    // One hill can't cover the target alone: top up with the next best-matching hill
+    const remainingGain = target.elevationGainM - mainGain;
+    const second = ranked.find((m) => m.hill.id !== steepest.id)?.hill;
+    if (second && remainingGain > target.elevationGainM * 0.1) {
+      const topUp = Math.max(1, Math.round(remainingGain / second.elevationGainM));
+      blocks.push({
+        label: "Block 2 · Top-up climb",
+        hill: second,
+        repeats: topUp,
+        elevationGainM: topUp * second.elevationGainM,
+        distanceKm: +(topUp * second.distanceKm).toFixed(1),
+        purpose: `Covers the last ${remainingGain} m of ${target.name} (${second.distanceKm} km at ${second.avgGradePct}%)`,
+      });
+    }
+    const totalElevationM = blocks.reduce((sum, b) => sum + b.elevationGainM, 0);
     return {
       target,
-      blocks: [
-        {
-          label: "Main climb repeats",
-          hill: steepest,
-          repeats,
-          elevationGainM: totalElevationM,
-          distanceKm: totalDistanceKm,
-          purpose: `Matches ${target.name} climbing load on the closest available local grade`,
-        },
-      ],
+      blocks,
       totalElevationM,
-      totalDistanceKm,
+      totalDistanceKm: +blocks.reduce((sum, b) => sum + b.distanceKm, 0).toFixed(1),
       coveragePct: Math.min(100, Math.round((totalElevationM / target.elevationGainM) * 100)),
     };
   }

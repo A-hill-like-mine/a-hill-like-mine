@@ -87,6 +87,7 @@ function ClipFeedPanel({
   const [clips, setClips] = useState<OrianeClip[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [matchedQuery, setMatchedQuery] = useState<string | null>(null);
   const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
   const markBroken = (id: string) => setBrokenThumbs((prev) => new Set(prev).add(id));
   const withThumbs = clips.filter((c) => c.thumbnailUrl && !brokenThumbs.has(c.id));
@@ -111,6 +112,7 @@ function ClipFeedPanel({
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Could not load clips");
+        if (!cancelled) setMatchedQuery(data.matchedQuery ?? null);
         return data.clips as OrianeClip[];
       })
       .then((items) => {
@@ -133,6 +135,12 @@ function ClipFeedPanel({
       <div>
         <h3>{title}</h3>
         <p className="muted">Real posts found by Oriane for {climb.name}</p>
+        {matchedQuery && clips.length > 0 && !climb.orianeCaptions?.join(" | ").includes("|") &&
+          matchedQuery.toLowerCase() !== (climb.orianeCaptions ?? [climb.orianeQuery]).join(" | ").toLowerCase() && (
+            <p className="muted search-note">
+              No posts named &ldquo;{climb.orianeQuery}&rdquo; exactly, so showing posts that mention &ldquo;{matchedQuery}&rdquo;.
+            </p>
+          )}
       </div>
 
       {!orianeConnected ? (
@@ -156,7 +164,10 @@ function ClipFeedPanel({
         </div>
       ) : clips.length === 0 ? (
         <div className="empty-feed">
-          <p className="muted">No public social clips returned for &ldquo;{climb.orianeQuery}&rdquo;.</p>
+          <p className="muted">
+            No public {sport === "cycling" ? "cycling" : sport === "running" ? "running" : "hiking"} clips
+            on Oriane mention &ldquo;{climb.orianeQuery}&rdquo; yet. Try a shorter name, or another sport.
+          </p>
         </div>
       ) : (
         <div className="clip-list">
