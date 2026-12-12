@@ -144,7 +144,7 @@ app.get("/api/geocode", async (req, res) => {
   if (homeCache.has(key)) return res.json(homeCache.get(key));
   try {
     const r = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ae&q=${encodeURIComponent(q)}`,
+      `https://nominatim.openstreetmap.org/search?format=json&accept-language=en&limit=1&countrycodes=ae&q=${encodeURIComponent(q)}`,
       { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
     );
     const [hit] = r.ok ? await r.json() : [];
@@ -285,7 +285,7 @@ async function geocode(text) {
   let place = null;
   try {
     const r = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(text)}`,
+      `https://nominatim.openstreetmap.org/search?format=json&accept-language=en&limit=1&q=${encodeURIComponent(text)}`,
       { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
     );
     const [hit] = r.ok ? await r.json() : [];
