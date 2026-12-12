@@ -461,6 +461,12 @@ function StoryPanel({
   );
 }
 
+function scrollToId(id: string) {
+  requestAnimationFrame(() =>
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })
+  );
+}
+
 function RouteSearch({
   sport,
   orianeConnected,
@@ -495,6 +501,7 @@ function RouteSearch({
         onSubmit={(e) => {
           e.preventDefault();
           setQuery(draft.trim());
+          scrollToId("search-results");
         }}
       >
         <Search size={18} className="route-search-icon" aria-hidden="true" />
@@ -523,6 +530,7 @@ function RouteSearch({
         </button>
       </form>
       {quickPicks}
+      <div id="search-results" className="scroll-target" />
       {customTarget && (
         <ClipFeedPanel
           key={`${customTarget.id}-${sport}`}
@@ -621,7 +629,10 @@ export function App() {
                 key={climb.id}
                 type="button"
                 className={`climb-pill ${climb.id === target.id ? "active" : ""}`}
-                onClick={() => setTargetId(climb.id)}
+                onClick={() => {
+                  setTargetId(climb.id);
+                  scrollToId("target");
+                }}
               >
                 {climb.name}
               </button>
@@ -630,7 +641,7 @@ export function App() {
         }
       />
 
-      <section className="section">
+      <section className="section scroll-target" id="target">
         <div className="grid-2">
           <div className="card target-card">
             <div className="section-kicker">Your target climb</div>
@@ -664,10 +675,10 @@ export function App() {
       <section className="section">
         <div className="section-header">
           <div>
-            <div className="section-kicker">Flow 2 · Local lookalikes (UAE)</div>
+            <div className="section-kicker">Local lookalikes · UAE</div>
             <h2 className="section-title">Compare real hills near home</h2>
           </div>
-          <span className="muted">Click a local hill to overlay its elevation profile & load its clips</span>
+          <span className="muted">Tap a hill to compare its shape and see its clips</span>
         </div>
 
         <div className="grid-2">
@@ -710,7 +721,7 @@ export function App() {
       <section className="section">
         <div className="section-header">
           <div>
-            <div className="section-kicker">Flow 3 · Combined session builder</div>
+            <div className="section-kicker">Combined session</div>
             <h2 className="section-title">No single hill matches? Combine what is nearby</h2>
           </div>
           <span className="muted">

@@ -1,14 +1,14 @@
 :root {
-  --bg: #0b0d0c;
-  --surface: #141816;
-  --surface-subtle: #1c211f;
-  --text: #f2f5ef;
-  --text-muted: #949c95;
-  --border: #262c29;
-  --accent: #d4ff3a;
-  --accent-soft: rgba(212, 255, 58, 0.12);
-  --accent-fg: #0b0d0c;
-  --secondary-line: #ff8a3d;
+  --bg: #0a0a0b;
+  --surface: #141416;
+  --surface-subtle: #1d1d21;
+  --text: #f7f7f8;
+  --text-muted: #9a9aa3;
+  --border: #27272c;
+  --accent: #ff5a1f;
+  --accent-soft: rgba(255, 90, 31, 0.14);
+  --accent-fg: #0a0a0b;
+  --secondary-line: #5ab0ff;
   --radius: 14px;
   --font: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-display: "Plus Jakarta Sans", "DM Sans", system-ui, sans-serif;
@@ -34,12 +34,18 @@ body {
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 24px;
+  margin: -28px -20px 0;
+  padding: 14px 20px;
+  background: rgba(10, 10, 11, 0.86);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
 }
 
@@ -738,7 +744,7 @@ body {
 
 .seg-1 {
   background: var(--secondary-line);
-  color: #1a0d03;
+  color: #04121f;
 }
 
 .seg-meta {
@@ -855,4 +861,8 @@ body {
 .show-more:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.scroll-target {
+  scroll-margin-top: 84px;
 }
