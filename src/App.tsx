@@ -698,13 +698,58 @@ export function App() {
       }
     : null;
 
+  const [searchProfile, setSearchProfile] = useState<ClimbProfile | null>(null);
+  const [profileState, setProfileState] = useState<"idle" | "loading" | string>("idle");
+  const [profileVia, setProfileVia] = useState("");
+  useEffect(() => {
+    setSearchProfile(null);
+    if (!query) {
+      setProfileState("idle");
+      return;
+    }
+    let cancelled = false;
+    setProfileState("loading");
+    fetch(`/api/profile?${new URLSearchParams({ q: query, sport })}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) throw new Error(data.error || "Could not measure this climb.");
+        setSearchProfile({
+          id: `search-${query.toLowerCase()}-${sport}`,
+          name: query,
+          location: data.name,
+          country: data.country,
+          sports: [sport],
+          distanceKm: data.distanceKm,
+          elevationGainM: data.elevationGainM,
+          avgGradePct: data.avgGradePct,
+          maxGradePct: data.maxGradePct,
+          surface: "Approximate profile",
+          orianeQuery: query,
+          orianeHashtag: query.toLowerCase().replace(/[^a-z0-9]/g, ""),
+          summitM: data.summitM,
+          start: data.start,
+          profileMeters: data.profileMeters,
+        });
+        setProfileVia(data.via);
+        setProfileState("idle");
+      })
+      .catch((err) => {
+        if (!cancelled) setProfileState(err instanceof Error ? err.message : "Could not measure this climb.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [query, sport]);
+
   const target = useMemo(() => {
     return (
+      searchProfile ??
       availableTargets.find((c) => c.id === targetId) ??
       availableTargets[0] ??
       TARGET_CLIMBS[0]
     );
-  }, [availableTargets, targetId]);
+  }, [availableTargets, targetId, searchProfile]);
 
   const [home, setHome] = useState<HomeLocation | null>(() => {
     try {
@@ -819,10 +864,24 @@ export function App() {
               <div className="section-kicker">Your target climb</div>
               <h3 className="climb-title">{searchTarget.name}</h3>
               <PlaceDescription key={query} query={query} bare />
-              <p className="search-note">
-                There is no measured hill shape for typed-in routes yet, so UAE matches and training
-                sessions are only shown for the featured climbs.
-              </p>
+              {searchProfile ? (
+                <>
+                  <p className="stat-line">
+                    {target.distanceKm} km · +{target.elevationGainM.toLocaleString("en-GB")} m ·{" "}
+                    {target.avgGradePct}% avg · {target.maxGradePct}% max
+                  </p>
+                  <ElevationChart primary={target} comparison={selectedLocal} />
+                  <p className="search-note">
+                    Approximate profile, worked out automatically: the app found {target.location} (
+                    {target.country}) on OpenStreetMap, followed {profileVia} up to it and read the heights from satellite data (SRTM, 30 m). The real start may differ.
+                  </p>
+                  <StoryPanel topMatch={localMatches[0]} plan={sessionPlan} targetName={target.name} />
+                </>
+              ) : profileState === "loading" ? (
+                <p className="search-note">Measuring the hill profile from map routes and satellite heights…</p>
+              ) : profileState !== "idle" ? (
+                <p className="search-note">No profile yet: {profileState} Try adding the region or country.</p>
+              ) : null}
             </div>
             <ClipFeedPanel
               key={`${searchTarget.id}-${sport}`}
@@ -866,7 +925,7 @@ export function App() {
       )}
       </section>
 
-      {!searchTarget && (
+      {(!searchTarget || searchProfile) && (
         <>
       <section className="section">
         <div className="section-header">

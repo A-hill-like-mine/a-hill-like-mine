@@ -444,6 +444,9 @@ async function geocode(text) {
       const halfLat = Math.min(0.5, Math.max(0.12, (n - s) / 2 || 0));
       const halfLon = Math.min(0.5, Math.max(0.12, (e - w) / 2 || 0));
       place = {
+        lat,
+        lon,
+        country: hit.display_name.split(",").pop().trim(),
         name: hit.display_name.split(",").slice(0, 2).join(",").trim(),
         box: {
           minLatitude: lat - halfLat,
@@ -461,6 +464,176 @@ async function geocode(text) {
 }
 
 app.use(express.static(distDir));
+// ---- Approximate hill profile for any typed climb ----
+// Find the place, look for the lowest routable start around it, route up to it by bike or on foot,
+// then read heights along that route from SRTM satellite data.
+const profileCache = new Map();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let lastTopo = 0;
+async function heights(points) {
+  const out = [];
+  for (let i = 0; i < points.length; i += 100) {
+    const wait = lastTopo + 1100 - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastTopo = Date.now();
+    const locs = points.slice(i, i + 100).map(([la, lo]) => `${la.toFixed(5)},${lo.toFixed(5)}`).join("|");
+    const r = await fetch(`https://api.opentopodata.org/v1/srtm30m?locations=${locs}`);
+    if (!r.ok) throw new Error(`Height data unavailable (${r.status})`);
+    const j = await r.json();
+    out.push(...j.results.map((x) => x.elevation));
+  }
+  return out;
+}
+const toRad = (d) => (d * Math.PI) / 180;
+function kmBetween([a, b], [c, d]) {
+  const x = Math.sin(toRad(c - a) / 2) ** 2 + Math.cos(toRad(a)) * Math.cos(toRad(c)) * Math.sin(toRad(d - b) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(x));
+}
+function offset([lat, lon], km, bearingDeg) {
+  const b = toRad(bearingDeg);
+  return [lat + (km / 111.2) * Math.cos(b), lon + (km / (111.2 * Math.cos(toRad(lat)))) * Math.sin(b)];
+}
+function resample(path, n) {
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + kmBetween(path[i - 1], path[i]));
+  const total = cum[cum.length - 1];
+  const pts = [];
+  let j = 1;
+  for (let k = 0; k < n; k++) {
+    const d = (total * k) / (n - 1);
+    while (j < path.length - 1 && cum[j] < d) j++;
+    const f = (d - cum[j - 1]) / Math.max(1e-9, cum[j] - cum[j - 1]);
+    pts.push([path[j - 1][0] + f * (path[j][0] - path[j - 1][0]), path[j - 1][1] + f * (path[j][1] - path[j - 1][1])]);
+  }
+  return { pts, total };
+}
+
+async function measureClimb(q, sport) {
+  // "Alto de l'Angliru" may be mapped as "Angliru": also try without leading/trailing words
+  const words = q.split(/\s+/).filter(Boolean);
+  const tries = [q];
+  for (let i = 1; i < words.length; i++) tries.push(words.slice(i).join(" "));
+  for (let n = words.length - 1; n >= 1; n--) tries.push(words.slice(0, n).join(" "));
+  let place = null;
+  for (const t of tries) if ((place = await geocode(t))) break;
+  if (!place) return { error: "Could not find this place on the map." };
+  const top = [place.lat, place.lon];
+  const radii = sport === "cycling" ? [4, 8, 12, 16, 20] : [1.5, 3, 4.5, 6, 8];
+  const ring = radii.flatMap((r) => Array.from({ length: 12 }, (_, i) => offset(top, r, i * 30)));
+  const [topM, ...ringM] = await heights([top, ...ring]);
+  if (topM == null) return { error: "No height data for this place." };
+  const profile = sport === "cycling" ? "bike" : "foot";
+  const candidates = ring
+    .map((p, i) => ({ p, m: ringM[i], r: radii[Math.floor(i / 12)] }))
+    .filter((c) => c.m != null && c.m < topM - 50)
+    .sort((a, b) => a.m - b.m)
+    .slice(0, 8);
+  const routes = [];
+  for (const c of candidates) {
+    try {
+      const r = await fetch(
+        `https://routing.openstreetmap.de/routed-${profile}/route/v1/driving/${c.p[1]},${c.p[0]};${top[1]},${top[0]}?overview=full&geometries=geojson`,
+        { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
+      );
+      const j = r.ok ? await r.json() : null;
+      const route = j?.routes?.[0];
+      const snap = j?.waypoints?.[1]?.distance ?? 1e9;
+      if (!route || snap > 5000) continue;
+      const km = route.distance / 1000;
+      if (km > c.r * 2.5 + 2) continue;
+      routes.push({ c, km, snap, path: route.geometry.coordinates.map(([lo, la]) => [la, lo]) });
+    } catch {
+      /* try the next start */
+    }
+    await sleep(250);
+  }
+  let via = profile === "bike" ? "the nearest bike route" : "the nearest footpath";
+  // Prefer routes that reach the top; otherwise use the one that gets closest
+  if (routes.some((r) => r.snap <= 1500)) routes.splice(0, routes.length, ...routes.filter((r) => r.snap <= 1500));
+  else if (routes.length) {
+    const closest = Math.min(...routes.map((r) => r.snap));
+    routes.splice(0, routes.length, ...routes.filter((r) => r.snap <= closest + 500));
+    via += `, which stops about ${(closest / 1000).toFixed(1)} km short of the top`;
+  }
+  if (!routes.length) {
+    // No mapped path reaches the top: fall back to a straight line over the terrain at a realistic gradient
+    const cap = sport === "cycling" ? 0.1 : sport === "running" ? 0.25 : 0.3;
+    const line = ring
+      .map((p, i) => ({ p, m: ringM[i], r: radii[Math.floor(i / 12)] }))
+      .filter((c) => c.m != null && (topM - c.m) / (c.r * 1000) <= cap && topM - c.m > 50)
+      .sort((a, b) => b.m - a.m || 0)
+      .sort((a, b) => topM - b.m - (topM - a.m))[0];
+    if (!line) return { error: "Could not find a way up to this place on the map." };
+    routes.push({ c: line, km: line.r, path: [line.p, top] });
+    via = "a straight line over the terrain, because no mapped path reaches the top";
+  }
+  // Biggest height difference per route first; measure the two best properly
+  routes.sort((a, b) => a.c.m - b.c.m || a.km - b.km);
+  let best = null;
+  for (const r of routes.slice(0, 2)) {
+    const n = Math.min(200, Math.max(30, Math.round(r.km / 0.1)));
+    const { pts, total } = resample(r.path, n);
+    const raw = await heights(pts);
+    if (raw.some((x) => x == null)) continue;
+    const E = raw.map((_, i) => {
+      const w = raw.slice(Math.max(0, i - 2), i + 3);
+      return w.reduce((s, x) => s + x, 0) / w.length;
+    });
+    const hi = E.indexOf(Math.max(...E));
+    // The final climb to the top: walk back from the top and stop at the first real dip (over 60 m)
+    let lo = hi;
+    for (let i = hi; i >= 0; i--) {
+      if (E[i] < E[lo]) lo = i;
+      if (E[i] > E[lo] + 60) break;
+    }
+    const step = total / (n - 1);
+    const gain = E[hi] - E[lo];
+    const dist = (hi - lo) * step;
+    if (dist < 0.3 || gain < 40) continue;
+    if (!best || gain > best.gain) best = { gain, dist, E: E.slice(lo, hi + 1), pts: pts.slice(lo, hi + 1), step };
+  }
+  if (!best) return { error: "The route found here does not climb enough to profile." };
+  const { E, pts, step, gain, dist } = best;
+  const win = Math.max(1, Math.round(0.5 / step));
+  let maxGrade = 0;
+  for (let i = 0; i + win < E.length; i++) maxGrade = Math.max(maxGrade, ((E[i + win] - E[i]) / (win * step * 1000)) * 100);
+  const nOut = Math.min(26, Math.max(8, Math.round(dist) + 1));
+  const profileMeters = Array.from({ length: nOut }, (_, k) => {
+    const x = (k * (E.length - 1)) / (nOut - 1);
+    const i = Math.floor(x);
+    const v = i + 1 < E.length ? E[i] + (x - i) * (E[i + 1] - E[i]) : E[i];
+    return Math.round(v - E[0]);
+  });
+  return {
+    name: place.name,
+    country: place.country,
+    distanceKm: +dist.toFixed(1),
+    elevationGainM: Math.round(gain),
+    avgGradePct: +((gain / (dist * 1000)) * 100).toFixed(1),
+    maxGradePct: +maxGrade.toFixed(1),
+    summitM: Math.round(E[E.length - 1]),
+    start: pts[0].map((x) => +x.toFixed(5)),
+    profileMeters,
+    via,
+  };
+}
+
+app.get("/api/profile", async (req, res) => {
+  const q = String(req.query.q || "").trim();
+  const sport = String(req.query.sport || "hiking").toLowerCase();
+  if (!q) return res.status(400).json({ error: "Type a climb or trail." });
+  const key = `${sport}|${q.toLowerCase()}`;
+  const hit = profileCache.get(key);
+  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return res.json(hit.body);
+  try {
+    const body = await measureClimb(q, sport);
+    if (!body.error) profileCache.set(key, { at: Date.now(), body });
+    return res.status(body.error ? 404 : 200).json(body);
+  } catch (err) {
+    return res.status(502).json({ error: err instanceof Error ? err.message : "Could not measure this climb." });
+  }
+});
+
 app.get("*", (_req, res) => {
   res.sendFile(path.join(distDir, "index.html"));
 });
