@@ -104,6 +104,13 @@ function normalizeClip(item) {
     thumbnailUrl: item.thumbnailMediaUrl || "",
     sourceUrl: buildSourceUrl(item),
     hashtags: Array.isArray(item.hashtags) ? item.hashtags : [],
+    // Only filled by the "full" projection: what is said and shown in the video, and its location tag
+    spoken: (item.media || []).map((m) => m.transcript || "").join(" ").trim(),
+    onScreen: (item.media || [])
+      .flatMap((m) => (Array.isArray(m.onScreenText) ? m.onScreenText : m.onScreenText ? [m.onScreenText] : []))
+      .join(" · ")
+      .trim(),
+    locationName: item.locationName || "",
   };
 }
 
@@ -130,6 +137,15 @@ const DOING_WORDS = {
 // Adverts and business stories that happen to pass by the place
 const PROMO = /\b(invest\w*|brand|business|discount|giveaway|promo|use code|comment [A-Z]{3,}|link in (my )?bio)\b/i;
 const NOT_SELF_POWERED = /\b(driv\w*|drove|car|cars|bus|motorbike|motorcycle|cable ?car|cableway|chairlift)\b/i;
+
+// Extra race words that count when heard or shown in a video (the caption must still be about the sport)
+const HEARD_WORDS = {
+  cycling: /\b(tour de france|tdf|giro|vuelta|stage|breakaway|attack\w*|yellow jersey|gc|kom|climb\w*)\b/i,
+  running: /\b(race|finish|km|climb\w*|summit)\b/i,
+  hiking: /\b(walk\w*|path|summit|top|climb\w*|way up)\b/i,
+};
+// "definitely not Snowdon", "the equivalent of Mont Ventoux": compared with, not done
+const COMPARED_BEFORE = /\b(not|than|like|equivalent|équivalent|compared (to|with)|versus|vs)\b[^.!?]{0,14}$/i;
 
 const NEARBY_WORDS = {
   cycling: /\b(rid(e|ing)|rode|cycl\w*|bike ride|km)\b/i,
@@ -198,6 +214,48 @@ function aboutPlace(clip, phrase, sport) {
   return tagged && mentions === 0;
 }
 
+// A post found by its spoken words, on-screen text or location tag: is it about doing the sport at the place?
+// Returns the words that matched (quoted as found) or null.
+function heardAbout(clip, kind, text, phrase, sport) {
+  const caption = (clip.caption || "").replace(/’/g, "'");
+  text = (text || "").replace(/’/g, "'");
+  if (!text || isListicle(caption) || OFF_TOPIC.test(caption) || PROMO.test(caption) || NOT_SELF_POWERED.test(caption))
+    return null;
+  // The caption or hashtags must be about the sport too
+  const sportTagged = (clip.hashtags || []).some((h) => SPORT_HASHTAGS[sport].includes(String(h).toLowerCase()));
+  if (!sportTagged && !DOING_WORDS[sport].test(caption) && !SPORT_WORDS[sport].test(caption)) return null;
+  const nameRe = new RegExp(phrase.replace(/[’']/g, "'").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  if (kind === "location") {
+    // "Table Mountain Aerial Cableway" is the cable car, not the climb
+    if (NOT_SELF_POWERED.test(text)) return null;
+    for (const m of text.matchAll(nameRe)) {
+      const prevWord = (text.slice(0, m.index).match(/(\p{L}+)\s*$/u) || [])[1] || "";
+      if (!MODIFIER_BEFORE.has(prevWord.toLowerCase())) return text;
+    }
+    return null;
+  }
+  const doing = (t) => DOING_WORDS[sport].test(t) || HEARD_WORDS[sport].test(t);
+  for (const m of text.matchAll(nameRe)) {
+    const before = text.slice(Math.max(0, m.index - 40), m.index);
+    const prevWord = (before.match(/(\p{L}+)\s+$/u) || [])[1] || "";
+    if (MODIFIER_BEFORE.has(prevWord.toLowerCase()) || PASSIVE_BEFORE.test(before) || COMPARED_BEFORE.test(before)) continue;
+    let near;
+    if (kind === "onscreen") {
+      // On-screen text is often map labels or ranked lists: the sport word must be in the same line of text
+      const from = Math.max(text.lastIndexOf(" · ", m.index), text.lastIndexOf("\n", m.index), 0);
+      const ends = [text.indexOf(" · ", m.index), text.indexOf("\n", m.index)].filter((i) => i >= 0);
+      near = text.slice(from, ends.length ? Math.min(...ends) : text.length);
+      if (/^\W*\d+[.)]/.test(near.trim())) continue;
+    } else near = text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 120);
+    if (OFF_TOPIC.test(near) || NOT_SELF_POWERED.test(near) || PROMO.test(near) || !doing(near)) continue;
+    if (kind === "onscreen") return near.replace(/^[\s·]+|[\s·]+$/g, "");
+    const from = Math.max(0, m.index - 60);
+    const to = Math.min(text.length, m.index + m[0].length + 60);
+    const quote = text.slice(from, to).replace(/^\S*\s/, from ? "" : "$&").replace(/\s\S*$/, to < text.length ? "" : "$&").trim();
+    return `${from ? "…" : ""}${quote}${to < text.length ? "…" : ""}`;
+  }
+  return null;
+}
 
 app.get("/api/health", (_req, res) => {
   res.json({
@@ -396,7 +454,11 @@ app.get("/api/oriane/clips", async (req, res) => {
         const phrase = attempt[0];
         // The other apostrophe style gets its own search, so it adds posts without crowding out the usual ones
         const extra = apos(attempt).filter((v) => !attempt.includes(v));
-        const [byPhrase, byOtherApostrophe, byTag, byWords] = await Promise.all([
+        const inField = (field) =>
+          sportHashtags && process.env.ORIANE_DEEP_SEARCH === "1"
+            ? orianeSearch(apiKey, { [field]: { includesExactly: { values: apos(attempt), operator: "or" } } }, "and", 25, "full")
+            : [];
+        const [byPhrase, byOtherApostrophe, byTag, byWords, bySpoken, byOnScreen, byLocation] = await Promise.all([
           orianeSearch(apiKey, filters, op, 30),
           extra.length
             ? orianeSearch(apiKey, { ...filters, caption: { includesExactly: { values: extra, operator: "or" } } }, op, 30)
@@ -416,6 +478,9 @@ app.get("/api/oriane/clips", async (req, res) => {
           sportHashtags
             ? orianeSearch(apiKey, { caption: { includesExactly: { values: apos(attempt), operator: "or" } } }, "and", 40)
             : [],
+          inField("transcript"),
+          inField("onScreenText"),
+          inField("locationName"),
         ]);
         // The sport word has to sit close to the place name, not elsewhere in a long travel caption
         const nameRe = new RegExp(attempt[0].replace(/[’']/g, "'").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
@@ -435,15 +500,35 @@ app.get("/api/oriane/clips", async (req, res) => {
             const k = (c.caption || "").slice(0, 80).toLowerCase();
             return !k || (!seen.has(k) && seen.add(k));
           })
-          .filter((c) => !sportHashtags || byCaption.includes(c) || described.includes(c) || SPORT_WORDS[sport].test(c.caption))
-          .sort((x, y) => (y.viewsCount || 0) - (x.viewsCount || 0));
+          .filter((c) => !sportHashtags || byCaption.includes(c) || described.includes(c) || SPORT_WORDS[sport].test(c.caption));
+        if (sportHashtags) {
+          // Posts that say the name out loud, show it on screen or are location-tagged there
+          const heard = [
+            ...bySpoken.map((c) => ({ c, kind: "spoken", text: c.spoken })),
+            ...byOnScreen.map((c) => ({ c, kind: "onscreen", text: c.onScreen })),
+            ...byLocation.map((c) => ({ c, kind: "location", text: c.locationName })),
+          ];
+          for (const { c, kind, text } of heard) {
+            if (seen.has(c.id)) continue;
+            const evidence = heardAbout(c, kind, text, attempt[0], sport);
+            if (!evidence) continue;
+            const k = (c.caption || "").slice(0, 80).toLowerCase();
+            const said = kind === "location" ? "" : `said:${evidence.toLowerCase()}`;
+            if ((k && seen.has(k)) || (said && seen.has(said))) continue;
+            seen.add(c.id);
+            if (k) seen.add(k);
+            if (said) seen.add(said);
+            clips.push({ ...c, foundBy: kind, evidence });
+          }
+        }
+        clips.sort((x, y) => (y.viewsCount || 0) - (x.viewsCount || 0));
       } else {
         clips = await orianeSearch(apiKey, filters, op, limit);
       }
       matchedQuery = attempt.join(" | ");
       if (clips.length) break;
     }
-    clips = clips.map((c) => ({ ...c, foundBy: "caption" }));
+    clips = clips.map(({ spoken, onScreen, locationName, ...c }) => ({ ...c, foundBy: c.foundBy || "caption" }));
 
     // Nothing about the sport: say how many posts name the place at all, so an empty panel is explained
     let namedElsewhere = 0;
@@ -579,9 +664,9 @@ app.get("/api/oriane/tips", async (req, res) => {
 
 class OrianeError extends Error {}
 
-async function orianeSearch(apiKey, filters, operator, limit) {
+async function orianeSearch(apiKey, filters, operator, limit, projection = "basic") {
   const upstream = await fetch(
-    `https://connect.oriane.xyz/rest/contents/search?limit=${limit}&projection=basic&sort=viewsCount:desc`,
+    `https://connect.oriane.xyz/rest/contents/search?limit=${limit}&projection=${projection}&sort=viewsCount:desc`,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },

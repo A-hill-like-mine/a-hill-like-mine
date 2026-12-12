@@ -32,7 +32,8 @@ const YOUTUBE_SPORT_WORDS: Record<Sport, string> = {
 };
 
 interface OrianeClip {
-  foundBy?: "caption" | "nearby";
+  foundBy?: "caption" | "nearby" | "spoken" | "onscreen" | "location";
+  evidence?: string;
   id: string;
   platform: string;
   platformId: string;
@@ -236,7 +237,7 @@ function ClipFeedPanel({
                 <div className="clip-meta-top">
                   <span className="platform-tag">{formatPlatform(hero.platform)}</span>
                   <span className="clip-creator">@{hero.creatorHandle || hero.creatorName}</span>
-                  {hero.foundBy === "nearby" && <span className="nearby-tag">Nearby</span>}
+                  <FoundByTag clip={hero} />
                 </div>
                 {hero.caption && (
                   <p className="clip-caption">
@@ -281,12 +282,15 @@ function ClipFeedPanel({
                   <span className="clip-creator">
                     @{clip.creatorHandle || clip.creatorName}
                   </span>
-                  {clip.foundBy === "nearby" && <span className="nearby-tag">Nearby</span>}
+                  <FoundByTag clip={clip} />
                 </div>
                 <p className="clip-caption">
                   {clip.caption ? clip.caption.slice(0, 95) : climb.name}
                   {clip.caption && clip.caption.length > 95 ? "..." : ""}
                 </p>
+                {clip.evidence && clip.foundBy !== "location" && (
+                  <p className="clip-evidence">“{clip.evidence}”</p>
+                )}
                 <div className="clip-meta-bottom">
                   <span className="clip-stat">
                     <Eye size={13} />
@@ -688,6 +692,25 @@ function InstallButton() {
         </div>
       )}
     </div>
+  );
+}
+
+const FOUND_BY_LABEL: Partial<Record<NonNullable<OrianeClip["foundBy"]>, string>> = {
+  nearby: "Nearby",
+  spoken: "Said in video",
+  onscreen: "On screen",
+  location: "Location tag",
+};
+
+function FoundByTag({ clip }: { clip: OrianeClip }) {
+  const label = clip.foundBy && FOUND_BY_LABEL[clip.foundBy];
+  if (!label) return null;
+  const title =
+    clip.foundBy === "location" ? `Tagged at ${clip.evidence}` : clip.evidence ? `“${clip.evidence}”` : undefined;
+  return (
+    <span className="nearby-tag" title={title}>
+      {label}
+    </span>
   );
 }
 

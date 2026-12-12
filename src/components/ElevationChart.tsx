@@ -71,7 +71,7 @@ export function ElevationChart({ primary, comparison }: ElevationChartProps) {
         <polyline
           points={primaryLine}
           fill="none"
-          stroke="var(--accent)"
+          stroke="var(--ink-line)"
           strokeWidth="3"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -82,8 +82,8 @@ export function ElevationChart({ primary, comparison }: ElevationChartProps) {
           const [ex, ey] = pts[pts.length - 1].split(",");
           return (
             <>
-              <circle cx={sx} cy={sy} r="4" fill="var(--bg)" stroke="var(--accent)" strokeWidth="2" />
-              <circle cx={ex} cy={ey} r="5" fill="var(--accent)" />
+              <circle cx={sx} cy={sy} r="4" fill="var(--bg)" stroke="var(--ink-line)" strokeWidth="2" />
+              <circle cx={ex} cy={ey} r="5" fill="var(--ink-line)" />
             </>
           );
         })()}
