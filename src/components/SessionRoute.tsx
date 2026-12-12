@@ -94,7 +94,7 @@ function buildSteps(plan: TrainingSessionPlan, sport: Sport): { steps: Step[]; p
       });
     }
 
-    const where = from <= 0.2 && to >= block.hill.distanceKm - 0.3 ? `${block.hill.name}, bottom to top` : `${block.hill.name} from the ${fmtKm(from)} mark to the ${fmtKm(to)} mark`;
+    const where = from <= 0.2 && to >= block.hill.distanceKm - 0.3 ? `${block.hill.name}, bottom to top` : `${block.hill.name} from ${from <= 0.2 ? "the bottom" : `the ${fmtKm(from)} mark`} to the ${fmtKm(to)} mark`;
     const one = `${fmtKm(len)} at ${block.gradePct ?? block.hill.avgGradePct}%`;
     steps.push({
       pin,
