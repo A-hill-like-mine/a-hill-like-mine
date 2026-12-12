@@ -8,6 +8,7 @@ import {
   Sport,
   TARGET_CLIMBS,
   TrainingSessionPlan,
+  TravelMode,
 } from "./data/climbs";
 import type { ReactNode } from "react";
 import { ElevationChart } from "./components/ElevationChart";
@@ -462,11 +463,11 @@ function StoryPanel({
         </div>
         <SessionBar plan={plan} />
         <p className="story-note">
-          {plan.blocks.length < 2
-            ? "One hill, one trip."
-            : plan.spreadKm > 0
-              ? "Two nearby hills in one trip. Scroll down for the step-by-step plan and map."
-              : "No other hill is close enough, so you climb the top part again."}
+          {plan.blocks.length} section{plan.blocks.length === 1 ? "" : "s"} matched to {targetName}&rsquo;s
+          gradients
+          {plan.gradeGapPct !== undefined ? ` (within ${Math.max(0.1, plan.gradeGapPct)}% on average)` : ""}
+          {plan.mode === "continuous" ? ", one continuous route." : ", driving between climbs."} Scroll down
+          for the step-by-step plan and map.
         </p>
       </div>
     </div>
@@ -670,6 +671,7 @@ export function App() {
 
   const [targetId, setTargetId] = useState<string>(TARGET_CLIMBS[0].id);
   const [query, setQuery] = useState("");
+  const [travelMode, setTravelMode] = useState<TravelMode>("continuous");
   const searchTarget: VideoTarget | null = query
     ? {
         id: `search-${query.toLowerCase()}`,
@@ -718,9 +720,9 @@ export function App() {
   }, [localMatches, selectedLocalId]);
 
   const sessionOptions = useMemo(
-    () => buildSessionOptions(target, sport, homeLatLon),
+    () => buildSessionOptions(target, sport, homeLatLon, travelMode),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [target, sport, home]
+    [target, sport, home, travelMode]
   );
   const [optionIdx, setOptionIdx] = useState(0);
   useEffect(() => setOptionIdx(0), [target.id, sport, home]);
@@ -926,6 +928,28 @@ export function App() {
             </p>
           )}
 
+          <div className="mode-toggle" role="radiogroup" aria-label="Travel between climbs">
+            {(
+              [
+                ["continuous", "One continuous route"],
+                ["drive", "Driving between climbs is OK"],
+              ] as [TravelMode, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={travelMode === id}
+                className={`mode-btn${travelMode === id ? " active" : ""}`}
+                onClick={() => {
+                  setTravelMode(id);
+                  setOptionIdx(0);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           {sessionOptions.length > 1 && (
             <div className="option-chips" role="tablist" aria-label="Session options">
               {sessionOptions.map((opt, i) => (

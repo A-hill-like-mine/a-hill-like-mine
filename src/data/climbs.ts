@@ -1,5 +1,7 @@
 export type Sport = "cycling" | "running" | "hiking";
 
+import { HILL_ROUTES, LINKS, TRANSFERS } from "./routes";
+
 export interface ClimbProfile {
   id: string;
   name: string;
@@ -347,7 +349,22 @@ export interface SessionBlock {
   elevationGainM: number;
   distanceKm: number;
   purpose: string;
+  /** Part of the hill used, in km from its start (gradient sessions) */
+  fromKm?: number;
+  toKm?: number;
+  gradePct?: number;
+  /** Target section this block stands in for */
+  match?: TargetSection;
 }
+
+export interface TargetSection {
+  fromKm: number;
+  toKm: number;
+  gainM: number;
+  gradePct: number;
+}
+
+export type TravelMode = "continuous" | "drive";
 
 export interface TrainingSessionPlan {
   target: ClimbProfile;
@@ -357,6 +374,10 @@ export interface TrainingSessionPlan {
   coveragePct: number;
   /** Furthest distance between two hills in the session (0 = one hill) */
   spreadKm: number;
+  mode?: TravelMode;
+  sections?: TargetSection[];
+  /** Average gap between target and UAE gradients, in percentage points */
+  gradeGapPct?: number;
 }
 
 function fullBlock(label: string, hill: ClimbProfile, repeats: number, purpose: string): SessionBlock {
@@ -470,21 +491,199 @@ export function buildCombinedSession(
   };
 }
 
-/** Up to `max` doable sessions, each built around a different anchor hill */
+/** Split a climb into 2–4 stretches of similar gradient */
+export function targetSections(target: ClimbProfile): TargetSection[] {
+  const p = target.profileMeters;
+  const step = target.distanceKm / (p.length - 1);
+  let secs: TargetSection[] = p.slice(1).map((m, i) => ({
+    fromKm: i * step,
+    toKm: (i + 1) * step,
+    gainM: m - p[i],
+    gradePct: 0,
+  }));
+  const grade = (x: TargetSection) => (x.gainM / ((x.toKm - x.fromKm) * 1000)) * 100;
+  const merge = (i: number) => {
+    const a = secs[i];
+    const b = secs[i + 1];
+    secs.splice(i, 2, { fromKm: a.fromKm, toKm: b.toKm, gainM: a.gainM + b.gainM, gradePct: 0 });
+  };
+  const maxSecs = target.distanceKm < 2 ? 2 : Math.min(4, Math.max(2, Math.round(target.distanceKm / 4)));
+  const minLen = Math.max(step * 1.5, target.distanceKm * 0.15);
+  while (secs.length > 1) {
+    const short = secs.findIndex((x) => x.toKm - x.fromKm < minLen - 1e-6);
+    if (secs.length <= maxSecs && short < 0) break;
+    let best = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < secs.length - 1; i++) {
+      const diff =
+        Math.abs(grade(secs[i]) - grade(secs[i + 1])) - (i === short || i + 1 === short ? 1000 : 0);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = i;
+      }
+    }
+    merge(best);
+  }
+  // Neighbouring stretches within 0.7 points of gradient feel the same: treat them as one
+  for (let i = 0; i < secs.length - 1; ) {
+    if (Math.abs(grade(secs[i]) - grade(secs[i + 1])) < 0.7) merge(i);
+    else i++;
+  }
+  return secs.map((x) => ({
+    fromKm: +x.fromKm.toFixed(1),
+    toKm: +x.toKm.toFixed(1),
+    gainM: Math.round(x.gainM),
+    gradePct: +grade(x).toFixed(1),
+  }));
+}
+
+interface ClimbSegment {
+  hill: ClimbProfile;
+  fromKm: number;
+  toKm: number;
+  gainM: number;
+  gradePct: number;
+}
+
+/** Every steady uphill stretch of a hill (no big dips, ends near its high point) */
+function hillSegments(hill: ClimbProfile): ClimbSegment[] {
+  const route = HILL_ROUTES[hill.id];
+  if (!route) return [];
+  const { km, elev } = route;
+  const out: ClimbSegment[] = [];
+  for (let i = 0; i < km.length; i++) {
+    let lo = elev[i];
+    let hi = elev[i];
+    for (let j = i + 1; j < km.length; j++) {
+      lo = Math.min(lo, elev[j]);
+      hi = Math.max(hi, elev[j]);
+      const len = km[j] - km[i];
+      const gain = elev[j] - elev[i];
+      if (len < 0.4 || gain < 20) continue;
+      if (lo < elev[i] - 15 || hi > elev[j] + 15) continue;
+      out.push({ hill, fromKm: km[i], toKm: km[j], gainM: gain, gradePct: (gain / (len * 1000)) * 100 });
+    }
+  }
+  return out;
+}
+
+const LINK_LIMIT_KM: Record<Sport, number> = { cycling: 20, running: 5, hiking: 3 };
+
+/** Ride/run/walk or drive between two hill starts, if it fits the travel mode */
+export function hillLink(fromId: string, toId: string, sport: Sport, mode: TravelMode) {
+  if (fromId === toId) return { km: 0, min: 0, path: [] as [number, number][] };
+  if (mode === "drive") return TRANSFERS[`${fromId}>${toId}`] ?? null;
+  const link = LINKS[sport === "cycling" ? "bike" : "foot"][`${fromId}>${toId}`];
+  return link && link.km <= LINK_LIMIT_KM[sport] ? link : null;
+}
+
+function gradientSession(
+  target: ClimbProfile,
+  sport: Sport,
+  anchor: ClimbProfile,
+  pool: ClimbProfile[],
+  mode: TravelMode
+): TrainingSessionPlan & { cost: number } {
+  // Hills reachable from the anchor (and from each other) under the travel mode
+  const group = [anchor];
+  for (const h of pool) {
+    if (h.id !== anchor.id && group.every((g) => hillLink(g.id, h.id, sport, mode) && hillLink(h.id, g.id, sport, mode)))
+      group.push(h);
+  }
+  const segments = group.flatMap(hillSegments);
+  const sections = targetSections(target);
+  const blocks: SessionBlock[] = [];
+  let cost = 0;
+  let gap = 0;
+  sections.forEach((sec, k) => {
+    const secLen = sec.toKm - sec.fromKm;
+    let best: { seg: ClimbSegment; reps: number; c: number } | null = null;
+    for (const seg of segments) {
+      const reps = Math.min(6, Math.max(1, Math.round(sec.gainM / seg.gainM)));
+      const c =
+        (Math.abs(seg.gradePct - sec.gradePct) / Math.max(3, sec.gradePct)) * 2 +
+        Math.abs(Math.log((reps * seg.gainM) / Math.max(1, sec.gainM))) +
+        (reps - 1) * 0.08 +
+        (seg.toKm - seg.fromKm > secLen * 1.25 ? 0.5 : 0) +
+        (seg.hill.id === anchor.id ? 0 : 0.05);
+      if (!best || c < best.c) best = { seg, reps, c };
+    }
+    if (!best) return;
+    cost += best.c;
+    const { seg, reps } = best;
+    gap += Math.abs(seg.gradePct - sec.gradePct);
+    const from = +seg.fromKm.toFixed(1);
+    const to = +seg.toKm.toFixed(1);
+    const len = +(to - from).toFixed(1);
+    const whole = from <= 0.2 && to >= seg.hill.distanceKm - 0.3;
+    const name = whole ? seg.hill.name : `${seg.hill.name} km ${from}–${to}`;
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.hill.id === seg.hill.id && prev.fromKm === from && prev.toKm === to) {
+      prev.repeats += reps;
+      prev.title = `${prev.repeats}× ${name}`;
+      prev.elevationGainM = Math.round(prev.repeats * seg.gainM);
+      prev.distanceKm = +(prev.repeats * len).toFixed(1);
+      prev.match = { ...prev.match!, toKm: sec.toKm, gainM: prev.match!.gainM + sec.gainM };
+      prev.match.gradePct = +((prev.match.gainM / ((prev.match.toKm - prev.match.fromKm) * 1000)) * 100).toFixed(1);
+      return;
+    }
+    blocks.push({
+      label: `Section ${k + 1}`,
+      hill: seg.hill,
+      repeats: reps,
+      title: `${reps > 1 ? `${reps}× ` : ""}${name}`,
+      elevationGainM: Math.round(reps * seg.gainM),
+      distanceKm: +(reps * len).toFixed(1),
+      purpose: `${len} km at ${seg.gradePct.toFixed(1)}%`,
+      fromKm: from,
+      toKm: to,
+      gradePct: +seg.gradePct.toFixed(1),
+      match: sec,
+    });
+  });
+  blocks.forEach((b, i) => (b.label = `Section ${i + 1}`));
+  let spreadKm = 0;
+  for (let i = 1; i < blocks.length; i++) {
+    const l = hillLink(blocks[i - 1].hill.id, blocks[i].hill.id, sport, mode);
+    if (l) spreadKm = Math.max(spreadKm, l.km);
+  }
+  const totalElevationM = blocks.reduce((sum, b) => sum + b.elevationGainM, 0);
+  return {
+    target,
+    blocks,
+    totalElevationM,
+    totalDistanceKm: +blocks.reduce((sum, b) => sum + b.distanceKm, 0).toFixed(1),
+    coveragePct: Math.min(100, Math.round((totalElevationM / target.elevationGainM) * 100)),
+    spreadKm: Math.round(spreadKm),
+    mode,
+    sections,
+    gradeGapPct: +(gap / Math.max(1, sections.length)).toFixed(1),
+    cost: cost / Math.max(1, sections.length),
+  };
+}
+
+/** Up to `max` sessions that copy the target's changing gradient, each built around a different home hill */
 export function buildSessionOptions(
   target: ClimbProfile,
   sport: Sport,
   home?: LatLon | null,
+  mode: TravelMode = "continuous",
   max = 3
 ): TrainingSessionPlan[] {
+  const ranked = matchLocalHills(target, sport, home).map((m) => m.hill);
   const seen = new Set<string>();
-  const options: TrainingSessionPlan[] = [];
-  for (const { hill } of matchLocalHills(target, sport, home)) {
-    const plan = buildCombinedSession(target, sport, home, hill.id);
-    const key = [...new Set(plan.blocks.map((b) => b.hill.id))].sort().join("+");
+  const options: (TrainingSessionPlan & { cost: number })[] = [];
+  for (const anchor of ranked) {
+    const plan = gradientSession(target, sport, anchor, ranked, mode);
+    if (!plan.blocks.length) continue;
+    const key = plan.blocks.map((b) => `${b.hill.id}:${b.fromKm}-${b.toKm}x${b.repeats}`).join("|");
     if (seen.has(key)) continue;
     seen.add(key);
     options.push(plan);
   }
+  // Best gradient match first; with a home location, nearby options get a head start
+  const away = (p: TrainingSessionPlan) =>
+    home && p.blocks[0].hill.start ? distanceKm(home, p.blocks[0].hill.start) : 0;
+  options.sort((a, b) => a.cost + away(a) / 300 - (b.cost + away(b) / 300));
   return options.slice(0, max);
 }
