@@ -685,6 +685,7 @@ interface RouteOption {
   profileMeters: number[];
   via: string;
   startName?: string;
+  routeName?: string;
   clipCount?: number;
 }
 
@@ -899,7 +900,7 @@ export function App() {
                           className={`route-option ${i === routePick ? "active" : ""}`}
                           onClick={() => setRoutePick(i)}
                         >
-                          <strong>{o.startName ? `From ${o.startName}` : `Route ${i + 1}`}</strong>
+                          <strong>{o.routeName ?? (o.startName ? `From ${o.startName}` : `Route ${i + 1}`)}</strong>
                           <span>
                             {o.distanceKm} km · +{o.elevationGainM.toLocaleString("en-GB")} m · {o.avgGradePct}%
                           </span>

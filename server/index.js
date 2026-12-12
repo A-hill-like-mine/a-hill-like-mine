@@ -440,10 +440,18 @@ async function geocode(text) {
   let place = null;
   try {
     const r = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&accept-language=en&limit=1&q=${encodeURIComponent(text)}`,
+      `https://nominatim.openstreetmap.org/search?format=json&accept-language=en&limit=5&q=${encodeURIComponent(text)}`,
       { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
     );
-    const [hit] = r.ok ? await r.json() : [];
+    const hits = r.ok ? await r.json() : [];
+    // A mountain, pass or cliff beats a school or hotel named after it
+    const isNature = (h) => h.class === "natural" || /^(peak|volcano|saddle|mountain_pass|ridge)$/.test(h.type);
+    const norm = (x) => String(x).toLowerCase().replace(/[^\p{L}0-9]/gu, "");
+    const isExact = (h) => norm(h.display_name.split(",")[0]) === norm(text);
+    // Only among results about as well known as the top one (not a footpath named after a ski resort)
+    const known = hits.filter((h) => Number(h.importance || 0) >= Number(hits[0]?.importance || 0) * 0.5);
+    const hit =
+      known.find((h) => isNature(h) && isExact(h)) || known.find(isExact) || known.find(isNature) || hits[0];
     if (hit) {
       const lat = Number(hit.lat);
       const lon = Number(hit.lon);
@@ -453,6 +461,7 @@ async function geocode(text) {
       place = {
         lat,
         lon,
+        nature: isNature(hit) || isExact(hit) || hit.class === "place",
         country: hit.display_name.split(",").pop().trim(),
         name: hit.display_name.split(",").slice(0, 2).join(",").trim(),
         box: {
@@ -515,6 +524,101 @@ function resample(path, n) {
   return { pts, total };
 }
 
+
+const UA = { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" };
+// Easier grades are the popular ones; the hardest grades are scrambles and rock climbs
+const SAC_RANK = { hiking: 0, mountain_hiking: 1, demanding_mountain_hiking: 2, alpine_hiking: 3 };
+
+// Join a route's ways end to end into continuous lines
+function chainWays(ways) {
+  const chains = ways.map((w) => [...w]);
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (let i = 0; i < chains.length && !merged; i++)
+      for (let j = i + 1; j < chains.length && !merged; j++) {
+        const a = chains[i], b = chains[j];
+        let c = null;
+        if (a[a.length - 1] === b[0]) c = [...a, ...b.slice(1)];
+        else if (a[a.length - 1] === b[b.length - 1]) c = [...a, ...[...b].reverse().slice(1)];
+        else if (a[0] === b[b.length - 1]) c = [...b, ...a.slice(1)];
+        else if (a[0] === b[0]) c = [...[...b].reverse(), ...a.slice(1)];
+        if (c) {
+          chains.splice(j, 1);
+          chains[i] = c;
+          merged = true;
+        }
+      }
+  }
+  return chains;
+}
+
+// Named trails mapped on the mountain itself (e.g. Platteklip Gorge on Table Mountain)
+async function namedTrails(top, sport) {
+  let data = null;
+  for (const half of [0.02, 0.012, 0.007]) {
+    const bbox = [top[1] - half, top[0] - half, top[1] + half, top[0] + half].map((x) => x.toFixed(5)).join(",");
+    const r = await fetch(`https://api.openstreetmap.org/api/0.6/map.json?bbox=${bbox}`, { headers: UA });
+    if (r.ok) {
+      data = await r.json();
+      break;
+    }
+    if (r.status !== 400) return [];
+  }
+  if (!data) return [];
+  const nodes = new Map();
+  const ways = new Map();
+  const add = (els) => {
+    for (const e of els) {
+      if (e.type === "node") nodes.set(e.id, [e.lat, e.lon]);
+      else if (e.type === "way") ways.set(e.id, e);
+    }
+  };
+  add(data.elements);
+  const trailWay = (w) =>
+    ["path", "footway", "steps", "track", "bridleway"].includes(w.tags?.highway) &&
+    !/difficult_alpine|demanding_alpine/.test(w.tags?.sac_scale || "");
+  const groups = new Map();
+  const relations = data.elements.filter(
+    (e) => e.type === "relation" && ["hiking", "foot", "running"].includes(e.tags?.route) && e.tags?.name
+  );
+  for (const rel of relations.slice(0, 10)) {
+    try {
+      await sleep(300);
+      const r = await fetch(`https://api.openstreetmap.org/api/0.6/relation/${rel.id}/full.json`, { headers: UA });
+      if (!r.ok) continue;
+      add((await r.json()).elements);
+      const ids = rel.members.filter((m) => m.type === "way").map((m) => m.ref);
+      const ws = ids.map((id) => ways.get(id)).filter((w) => w && trailWay(w));
+      if (ws.length) groups.set(rel.tags.name.toLowerCase(), { name: rel.tags.name, ways: ws, curated: true });
+    } catch {
+      /* skip this route */
+    }
+  }
+  for (const w of ways.values()) {
+    const name = w.tags?.name;
+    if (!name || !trailWay(w)) continue;
+    const k = name.toLowerCase();
+    if (groups.get(k)?.curated) continue;
+    if (!groups.has(k)) groups.set(k, { name, ways: [] });
+    groups.get(k).ways.push(w);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    const chains = chainWays(g.ways.map((w) => w.nodes)).map((ids) => ids.map((id) => nodes.get(id)).filter(Boolean));
+    let best = null;
+    for (const c of chains) {
+      if (c.length < 2) continue;
+      const gap = Math.min(...c.map((p) => kmBetween(p, top)));
+      if (!best || gap < best.gap) best = { gap, path: c };
+    }
+    if (!best || best.gap > 1) continue;
+    const sac = Math.max(0, ...g.ways.map((w) => SAC_RANK[w.tags?.sac_scale] ?? 1));
+    out.push({ name: g.name, curated: !!g.curated, sac, ...best });
+  }
+  return out;
+}
+
 async function measureClimb(q, sport) {
   // "Alto de l'Angliru" may be mapped as "Angliru": also try without leading/trailing words
   const words = q.split(/\s+/).filter(Boolean);
@@ -522,7 +626,14 @@ async function measureClimb(q, sport) {
   for (let i = 1; i < words.length; i++) tries.push(words.slice(i).join(" "));
   for (let n = words.length - 1; n >= 1; n--) tries.push(words.slice(0, n).join(" "));
   let place = null;
-  for (const t of tries) if ((place = await geocode(t))) break;
+  for (const t of tries) {
+    const hit = await geocode(t);
+    if (hit && !place) place = hit;
+    if (hit?.nature) {
+      place = hit;
+      break;
+    }
+  }
   if (!place) return { error: "Could not find this place on the map." };
   const top = [place.lat, place.lon];
   const radii = sport === "cycling" ? [4, 8, 12, 16, 20] : [1.5, 3, 4.5, 6, 8];
@@ -541,6 +652,70 @@ async function measureClimb(q, sport) {
     .filter(Boolean);
   const candidates = [...new Set([...perRing, ...[...all].sort((a, b) => a.m - b.m).slice(0, 4)])];
   const typical = sport === "cycling" ? 6 : sport === "running" ? 10 : 15;
+  const apiKey = process.env.ORIANE_API_KEY;
+  const placeWords = q.split(/[\s,]+/).slice(0, 2).join(" ").toLowerCase();
+  const placeTag = placeWords.replace(/[^a-z0-9]/g, "");
+  // Real Oriane clips that name this trail or start, and the place itself
+  async function countClips(name, needPlace) {
+    if (!apiKey || !name || !SPORT_HASHTAGS[sport]) return undefined;
+    try {
+      const found = await orianeSearch(
+        apiKey,
+        {
+          caption: { includesExactly: { values: [name], operator: "or" } },
+          hashtags: { includesFuzzy: { values: SPORT_HASHTAGS[sport], operator: "or" } },
+        },
+        "and",
+        30
+      );
+      if (process.env.DEBUG_PROFILE) console.error("clips", name, found.length);
+      return found.filter(
+        (c) =>
+          !needPlace ||
+          (c.caption || "").toLowerCase().includes(placeWords) ||
+          (c.hashtags || []).some((h) => String(h).toLowerCase().includes(placeTag))
+      ).length;
+    } catch {
+      return undefined;
+    }
+  }
+
+  let trailOpts = [];
+  if (sport !== "cycling") {
+    let trails = [];
+    try {
+      trails = await namedTrails(top, sport);
+    } catch {
+      /* fall back to routing from the valleys */
+    }
+    const measured = [];
+    for (const t of trails) {
+      let km = 0;
+      for (let i = 1; i < t.path.length; i++) km += kmBetween(t.path[i - 1], t.path[i]);
+      const label = /\b(trail|path|track|route|way)$/i.test(t.name) ? t.name : `${t.name} trail`;
+      const pick = await measureOne({ km, path: t.path, via: `the ${label} as mapped on OpenStreetMap`, uphill: true });
+      if (pick) measured.push({ t, pick });
+    }
+    // Keep trails that reach the top and climb most of the mountain, not ones that cross its side
+    const roof = Math.max(topM, ...measured.map((m) => m.pick.E[m.pick.E.length - 1]));
+    const biggest = Math.max(0, ...measured.map((m) => m.pick.gain));
+    measured.splice(
+      0,
+      measured.length,
+      ...measured.filter((m) => m.pick.E[m.pick.E.length - 1] >= roof - 150 && m.pick.gain >= biggest * 0.4)
+    );
+    if (process.env.DEBUG_PROFILE)
+      console.error(measured.map(({ t, pick }) => [t.name, t.sac, t.curated, Math.round(pick.gain), pick.dist.toFixed(1)]));
+    // Most likely popular first: curated routes, easier grades, then the bigger climbs
+    measured.sort((a, b) => b.t.curated - a.t.curated || a.t.sac - b.t.sac || b.pick.gain - a.pick.gain);
+    const shortlist = measured.slice(0, 6);
+    for (const m of shortlist) m.clips = await countClips(m.t.name, false);
+    shortlist.sort(
+      (a, b) => (b.clips ?? 0) - (a.clips ?? 0) || b.t.curated - a.t.curated || a.t.sac - b.t.sac || b.pick.gain - a.pick.gain
+    );
+    trailOpts = shortlist.slice(0, 3).map((m) => ({ ...shape(m.pick), routeName: m.t.name, clipCount: m.clips }));
+    if (trailOpts.length >= 3) return { name: place.name, country: place.country, ...trailOpts[0], options: trailOpts };
+  }
   const routes = [];
   for (const c of candidates) {
     try {
@@ -589,17 +764,29 @@ async function measureClimb(q, sport) {
   if (!routes.length) {
     routes.push(...straightLine());
     via = STRAIGHT;
-    if (!routes.length) return { error: "Could not find a way up to this place on the map." };
+    if (!routes.length && !trailOpts.length) return { error: "Could not find a way up to this place on the map." };
   }
 
   async function measure(list) {
     const picks = [];
-    if (process.env.DEBUG_PROFILE) console.error(list.map((r) => [r.km, r.c.m, r.c.r, r.path[0]]));
     for (const r of list) {
+      const pick = await measureOne(r);
+      if (pick) picks.push(pick);
+    }
+    return dedupe(picks);
+  }
+
+  async function measureOne(r) {
+    {
       const n = Math.min(200, Math.max(30, Math.round(r.km / 0.1)));
       const { pts, total } = resample(r.path, n);
       const raw = await heights(pts);
-      if (raw.some((x) => x == null)) continue;
+      if (raw.some((x) => x == null)) return null;
+      // Trails can be drawn top-down: walk them uphill
+      if (r.uphill && raw[0] > raw[raw.length - 1]) {
+        raw.reverse();
+        pts.reverse();
+      }
       const E = raw.map((_, i) => {
         const w = raw.slice(Math.max(0, i - 2), i + 3);
         return w.reduce((s, x) => s + x, 0) / w.length;
@@ -614,12 +801,15 @@ async function measureClimb(q, sport) {
       const step = total / (n - 1);
       const gain = E[hi] - E[lo];
       const dist = (hi - lo) * step;
-      if (dist < 0.3 || gain < 40) continue;
+      if (dist < 0.3 || gain < 40) return null;
       // Favour the direct route people actually use: big climb, at a gradient typical for the sport
       const grade = (gain / (dist * 1000)) * 100;
       const score = gain * Math.min(1, grade / typical);
-      picks.push({ score, gain, dist, E: E.slice(lo, hi + 1), pts: pts.slice(lo, hi + 1), step, via: r.via || via });
+      return { score, gain, dist, E: E.slice(lo, hi + 1), pts: pts.slice(lo, hi + 1), step, via: r.via || via };
     }
+  }
+
+  function dedupe(picks) {
     picks.sort((a, b) => b.score - a.score);
     // Drop near-duplicates (same start, or the same climb reached a slightly different way)
     const distinct = [];
@@ -647,7 +837,19 @@ async function measureClimb(q, sport) {
       via = STRAIGHT;
     }
   }
-  if (!best) return { error: "The route found here does not climb enough to profile." };
+  // Named trails come first; routes found from the valleys fill the gaps (never a straight-line guess
+  // next to a real trail, and never a trail that only climbs a small part of the mountain)
+  if (trailOpts.length) {
+    const top = Math.max(...trailOpts.map((o) => o.elevationGainM), ...(best || []).map((p) => p.gain));
+    trailOpts = trailOpts.filter((o) => o.elevationGainM >= top * 0.4);
+    best = (best || [])
+      .filter((p) => p.gain >= top * 0.4 && !(trailOpts.length && /straight line/.test(p.via)))
+      .filter((p) => !trailOpts.some((o) => kmBetween(o.start, p.pts[0]) < 1))
+      .slice(0, 3 - trailOpts.length);
+    if (!trailOpts.length && !best.length) best = null;
+  }
+  if (!best && !trailOpts.length) return { error: "The route found here does not climb enough to profile." };
+  best = best || [];
   const options = [];
   for (const pick of best.slice(0, 3)) {
     let startName = "";
@@ -667,30 +869,8 @@ async function measureClimb(q, sport) {
     options.push({ ...shape(pick), startName });
   }
   // How many real Oriane clips name each route's start and the place itself
-  const apiKey = process.env.ORIANE_API_KEY;
-  const placeWords = q.split(/[\s,]+/).slice(0, 2).join(" ").toLowerCase();
-  const placeTag = placeWords.replace(/[^a-z0-9]/g, "");
-  for (const o of options) {
-    if (!apiKey || !o.startName || !SPORT_HASHTAGS[sport]) continue;
-    try {
-      const found = await orianeSearch(
-        apiKey,
-        {
-          caption: { includesExactly: { values: [o.startName], operator: "or" } },
-          hashtags: { includesFuzzy: { values: SPORT_HASHTAGS[sport], operator: "or" } },
-        },
-        "and",
-        30
-      );
-      o.clipCount = found.filter(
-        (c) =>
-          (c.caption || "").toLowerCase().includes(placeWords) ||
-          (c.hashtags || []).some((h) => String(h).toLowerCase().includes(placeTag))
-      ).length;
-    } catch {
-      /* count unknown */
-    }
-  }
+  for (const o of options) o.clipCount = await countClips(o.startName, true);
+  options.unshift(...trailOpts);
   return { name: place.name, country: place.country, ...options[0], options };
 
   function shape(pick) {
