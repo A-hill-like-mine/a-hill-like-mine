@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bike, Clock, ExternalLink, Eye, Footprints, LocateFixed, MapPin, Mountain, Play, Search, Video, X } from "lucide-react";
 import {
-  buildCombinedSession,
+  buildSessionOptions,
   ClimbProfile,
   matchLocalHills,
   MatchResult,
@@ -102,6 +102,11 @@ function ClipFeedPanel({
   const hiddenCount = shown.length - (hero ? 1 : 0) - rows.length;
 
   useEffect(() => {
+    setClips([]);
+    setMatchedQuery(null);
+    setPlaceName(null);
+    setBrokenThumbs(new Set());
+    setVisible(climb.area ? 4 : 99);
     if (!orianeConnected) return;
     let cancelled = false;
     setLoading(true);
@@ -309,6 +314,7 @@ function YouTubeSection({
   const searchText = `${climb.orianeQuery} ${YOUTUBE_SPORT_WORDS[sport]}`;
 
   useEffect(() => {
+    setLiveVideos([]);
     if (!live || !youtubeConnected) return;
     let cancelled = false;
     setLoading(true);
@@ -462,6 +468,35 @@ function StoryPanel({
               : "No other hill is close enough, so you climb the top part again."}
         </p>
       </div>
+    </div>
+  );
+}
+
+function PlaceDescription({ query }: { query: string }) {
+  const [info, setInfo] = useState<{ description: string | null; url?: string | null } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/describe?q=${encodeURIComponent(query)}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled) setInfo(data);
+      })
+      .catch(() => {
+        if (!cancelled) setInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [query]);
+  if (!info?.description) return null;
+  return (
+    <div className="card place-desc">
+      <p className="climb-desc">{info.description}</p>
+      {info.url && (
+        <a className="desc-source" href={info.url} target="_blank" rel="noreferrer">
+          Source: Wikipedia <ExternalLink size={12} />
+        </a>
+      )}
     </div>
   );
 }
@@ -625,6 +660,7 @@ function RouteSearch({
       </form>
       {quickPicks}
       <div id="search-results" className="scroll-target" />
+      {query && <PlaceDescription key={query} query={query} />}
       {customTarget && (
         <ClipFeedPanel
           key={`${customTarget.id}-${sport}`}
@@ -686,11 +722,14 @@ export function App() {
     );
   }, [localMatches, selectedLocalId]);
 
-  const sessionPlan = useMemo(
-    () => buildCombinedSession(target, sport, homeLatLon),
+  const sessionOptions = useMemo(
+    () => buildSessionOptions(target, sport, homeLatLon),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [target, sport, home]
   );
+  const [optionIdx, setOptionIdx] = useState(0);
+  useEffect(() => setOptionIdx(0), [target.id, sport, home]);
+  const sessionPlan = sessionOptions[Math.min(optionIdx, sessionOptions.length - 1)];
 
   useEffect(() => {
     fetch("/api/health")
@@ -766,6 +805,7 @@ export function App() {
             <p className="muted">
               {target.location}, {target.country} · {target.surface}
             </p>
+            {target.description && <p className="climb-desc">{target.description}</p>}
             <p className="stat-line">
               {target.distanceKm} km · +{target.elevationGainM.toLocaleString("en-GB")} m ·{" "}
               {target.avgGradePct}% avg · {target.maxGradePct}% max
@@ -864,6 +904,27 @@ export function App() {
             </p>
           )}
 
+          {sessionOptions.length > 1 && (
+            <div className="option-chips" role="tablist" aria-label="Session options">
+              {sessionOptions.map((opt, i) => (
+                <button
+                  key={opt.blocks.map((b) => b.title).join("|")}
+                  type="button"
+                  role="tab"
+                  aria-selected={i === optionIdx}
+                  className={`option-chip${i === optionIdx ? " active" : ""}`}
+                  onClick={() => setOptionIdx(i)}
+                >
+                  <span className="option-name">
+                    {[...new Set(opt.blocks.map((b) => b.hill.name))].join(" + ")}
+                  </span>
+                  <span className="option-meta">
+                    {opt.blocks[0].hill.location.split(" · ")[0]} · +{opt.totalElevationM} m
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           <SessionBar plan={sessionPlan} />
           <div className="session-blocks">
             {sessionPlan.blocks.map((block) => (

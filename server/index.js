@@ -161,6 +161,54 @@ app.get("/api/geocode", async (req, res) => {
   }
 });
 
+// Short factual description for any typed climb: Wikipedia summary, only when the article is a mapped place
+const describeCache = new Map();
+const GENERIC_WORDS = new Set([
+  "hike", "hiking", "trail", "trails", "climb", "climbing", "road", "pass", "mount", "mountain",
+  "peak", "south", "north", "east", "west", "from", "the", "via", "loop", "route", "track", "cycling", "running",
+]);
+
+app.get("/api/describe", async (req, res) => {
+  const q = String(req.query.q || "").trim();
+  if (!q) return res.json({ description: null });
+  const key = q.toLowerCase();
+  if (describeCache.has(key)) return res.json(describeCache.get(key));
+  const headers = { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" };
+  let body = { description: null };
+  try {
+    const search = await fetch(
+      `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=1&srsearch=${encodeURIComponent(q)}`,
+      { headers }
+    ).then((r) => r.json());
+    const title = search?.query?.search?.[0]?.title;
+    const words = key.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w));
+    if (title && words.some((w) => title.toLowerCase().includes(w))) {
+      const summary = await fetch(
+        `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, "_"))}`,
+        { headers }
+      ).then((r) => r.json());
+      if (summary?.type === "standard" && summary.coordinates && summary.extract) {
+        const sentences = summary.extract.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g) || [summary.extract];
+        let text = "";
+        for (const s of sentences.slice(0, 3)) {
+          if (text && (text + s).length > 420) break;
+          text += s;
+        }
+        body = {
+          description: text.trim(),
+          source: "Wikipedia",
+          url: summary.content_urls?.desktop?.page ?? null,
+          title: summary.title,
+        };
+      }
+    }
+    describeCache.set(key, body);
+    return res.json(body);
+  } catch (err) {
+    return res.json({ description: null, detail: String(err) });
+  }
+});
+
 app.get("/api/oriane/clips", async (req, res) => {
   const apiKey = process.env.ORIANE_API_KEY;
   if (!apiKey) {
