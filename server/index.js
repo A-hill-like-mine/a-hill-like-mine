@@ -607,7 +607,8 @@ async function measureClimb(q, sport) {
   const shortest = [...routes].sort((a, b) => a.km - b.km).slice(0, 2);
   const lowest = [...routes].sort((a, b) => a.c.m - b.c.m).slice(0, 2);
   let best = await measure([...new Set([...shortest, ...lowest])]);
-  if (via !== STRAIGHT && (!best || best.E[best.E.length - 1] < topM - 300)) {
+  // A path that stops short of the top and far below it is no good: use the straight line instead
+  if (via.includes("short of the top") && (!best || best.E[best.E.length - 1] < topM - 300)) {
     const line = straightLine();
     const alt = line.length ? await measure(line) : null;
     if (alt) {
