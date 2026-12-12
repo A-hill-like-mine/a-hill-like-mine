@@ -11,6 +11,7 @@ import {
 } from "./data/climbs";
 import type { ReactNode } from "react";
 import { ElevationChart } from "./components/ElevationChart";
+import { SessionRoute } from "./components/SessionRoute";
 import { getFullClimbVideos, YouTubeVideo } from "./data/youtube";
 
 interface HealthResponse {
@@ -464,7 +465,7 @@ function StoryPanel({
           {plan.blocks.length < 2
             ? "One hill, one trip."
             : plan.spreadKm > 0
-              ? `Both hills are ${plan.spreadKm} km apart, close enough for one trip.`
+              ? "Two nearby hills in one trip. Scroll down for the step-by-step plan and map."
               : "No other hill is close enough, so you climb the top part again."}
         </p>
       </div>
@@ -926,18 +927,7 @@ export function App() {
             </div>
           )}
           <SessionBar plan={sessionPlan} />
-          <div className="session-blocks">
-            {sessionPlan.blocks.map((block) => (
-              <div key={block.label} className="block-card">
-                <span className="block-label">{block.label}</span>
-                <h3>{block.title}</h3>
-                <p className="muted">
-                  +{block.elevationGainM} m · {block.distanceKm} km · {block.hill.location}
-                </p>
-                <p className="muted">{block.purpose}</p>
-              </div>
-            ))}
-          </div>
+          <SessionRoute plan={sessionPlan} sport={sport} />
         </div>
       </section>
 
