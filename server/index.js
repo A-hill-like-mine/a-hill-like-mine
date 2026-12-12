@@ -560,9 +560,12 @@ async function measureClimb(q, sport) {
     via += `, which stops about ${(closest / 1000).toFixed(1)} km short of the top`;
   }
   const straightLine = () => {
-    const line = all
-      .map((c) => ({ c, g: ((topM - c.m) / (c.r * 1000)) * 100 }))
-      .sort((a, b) => Math.abs(a.g - typical) - Math.abs(b.g - typical))[0]?.c;
+    // Biggest climb that is no more than twice the sport's usual gradient
+    const scored = all.map((c) => ({ c, g: ((topM - c.m) / (c.r * 1000)) * 100 }));
+    const line = (
+      scored.filter((x) => x.g <= typical * 2).sort((a, b) => a.c.m - b.c.m)[0] ??
+      scored.sort((a, b) => a.g - b.g)[0]
+    )?.c;
     return line ? [{ c: line, km: line.r, path: [line.p, top] }] : [];
   };
   const STRAIGHT = "a straight line over the terrain, because no mapped path reaches the top";
