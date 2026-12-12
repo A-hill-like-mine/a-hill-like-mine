@@ -101,7 +101,7 @@ export function ElevationChart({ primary, comparison }: ElevationChartProps) {
       </svg>
       <div className="chart-legend">
         <span className="legend-item">
-          <span className="legend-swatch" style={{ background: "var(--accent)" }} />
+          <span className="legend-swatch" style={{ background: "var(--ink-line)" }} />
           {primary.name} (+{primary.elevationGainM} m · {primary.distanceKm} km)
         </span>
         {comparison && (
