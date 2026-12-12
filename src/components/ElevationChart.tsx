@@ -19,7 +19,7 @@ function buildPolyline(points: number[], maxMeters: number, width: number, heigh
 
 export function ElevationChart({ primary, comparison }: ElevationChartProps) {
   const width = 520;
-  const height = 170;
+  const height = 220;
   const padX = 12;
   const padY = 16;
 
@@ -40,7 +40,7 @@ export function ElevationChart({ primary, comparison }: ElevationChartProps) {
       <svg
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
-        height="155"
+        height="210"
         role="img"
         aria-label={`Elevation profile for ${primary.name}`}
       >
@@ -61,7 +61,13 @@ export function ElevationChart({ primary, comparison }: ElevationChartProps) {
           strokeDasharray="4 4"
           strokeWidth="1"
         />
-        <polygon points={primaryArea} fill="var(--accent-soft)" opacity="0.8" />
+        <defs>
+          <linearGradient id="hill-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.35" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <polygon points={primaryArea} fill="url(#hill-fill)" />
         <polyline
           points={primaryLine}
           fill="none"
@@ -70,6 +76,17 @@ export function ElevationChart({ primary, comparison }: ElevationChartProps) {
           strokeLinecap="round"
           strokeLinejoin="round"
         />
+        {(() => {
+          const pts = primaryLine.split(" ");
+          const [sx, sy] = pts[0].split(",");
+          const [ex, ey] = pts[pts.length - 1].split(",");
+          return (
+            <>
+              <circle cx={sx} cy={sy} r="4" fill="var(--bg)" stroke="var(--accent)" strokeWidth="2" />
+              <circle cx={ex} cy={ey} r="5" fill="var(--accent)" />
+            </>
+          );
+        })()}
         {comparisonLine && (
           <polyline
             points={comparisonLine}

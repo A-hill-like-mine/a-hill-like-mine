@@ -4,9 +4,12 @@ import {
   buildCombinedSession,
   ClimbProfile,
   matchLocalHills,
+  MatchResult,
   Sport,
   TARGET_CLIMBS,
+  TrainingSessionPlan,
 } from "./data/climbs";
+import type { ReactNode } from "react";
 import { ElevationChart } from "./components/ElevationChart";
 import { getFullClimbVideos, YouTubeVideo } from "./data/youtube";
 
@@ -84,6 +87,12 @@ function ClipFeedPanel({
   const [clips, setClips] = useState<OrianeClip[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
+  const markBroken = (id: string) => setBrokenThumbs((prev) => new Set(prev).add(id));
+  const withThumbs = clips.filter((c) => c.thumbnailUrl && !brokenThumbs.has(c.id));
+  const shown = withThumbs.length > 0 ? withThumbs : clips;
+  const hero = withThumbs.length > 0 ? withThumbs[0] : null;
+  const rows = hero ? shown.slice(1) : shown;
 
   useEffect(() => {
     if (!orianeConnected) return;
@@ -123,10 +132,7 @@ function ClipFeedPanel({
     <div className="card oriane-slot">
       <div>
         <h3>{title}</h3>
-        <p className="muted">
-          Live Oriane footage for <strong>{climb.name}</strong> — real creator, platform, views, and
-          date.
-        </p>
+        <p className="muted">Real posts found by Oriane for {climb.name}</p>
       </div>
 
       {!orianeConnected ? (
@@ -154,7 +160,45 @@ function ClipFeedPanel({
         </div>
       ) : (
         <div className="clip-list">
-          {clips.map((clip) => (
+          {hero && (
+            <a
+              key={hero.id}
+              className="clip-hero"
+              href={hero.sourceUrl || "#"}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <img
+                src={hero.thumbnailUrl}
+                alt={`${climb.name} clip by ${hero.creatorName}`}
+                onError={() => markBroken(hero.id)}
+              />
+              <span className="clip-hero-shade" aria-hidden="true" />
+              <span className="play-badge" aria-hidden="true">
+                <Play size={22} fill="currentColor" />
+              </span>
+              <div className="clip-hero-meta">
+                <div className="clip-meta-top">
+                  <span className="platform-tag">{formatPlatform(hero.platform)}</span>
+                  <span className="clip-creator">@{hero.creatorHandle || hero.creatorName}</span>
+                </div>
+                {hero.caption && (
+                  <p className="clip-caption">
+                    {hero.caption.slice(0, 110)}
+                    {hero.caption.length > 110 ? "..." : ""}
+                  </p>
+                )}
+                <div className="clip-meta-bottom">
+                  <span className="clip-stat">
+                    <Eye size={13} />
+                    {formatViews(hero.viewsCount)}
+                  </span>
+                  {hero.publishedAt && <span>{formatDate(hero.publishedAt)}</span>}
+                </div>
+              </div>
+            </a>
+          )}
+          {rows.map((clip) => (
             <a
               key={clip.id}
               className="clip-card"
@@ -168,6 +212,7 @@ function ClipFeedPanel({
                   src={clip.thumbnailUrl}
                   alt={`${climb.name} clip by ${clip.creatorName}`}
                   loading="lazy"
+                  onError={() => markBroken(clip.id)}
                 />
               ) : (
                 <div className="clip-thumb clip-thumb-empty">
@@ -326,14 +371,73 @@ function YouTubeSection({
   );
 }
 
+function SessionBar({ plan }: { plan: TrainingSessionPlan }) {
+  const total = Math.max(1, plan.blocks.reduce((sum, b) => sum + b.elevationGainM, 0));
+  return (
+    <div className="session-bar" role="img" aria-label="Training session blocks by climbing">
+      {plan.blocks.map((block, i) => (
+        <div
+          key={block.label}
+          className={`session-seg seg-${i % 2}`}
+          style={{ flexGrow: block.elevationGainM / total }}
+        >
+          <span>
+            {block.repeats}× {block.hill.name}
+          </span>
+          <span className="seg-meta">+{block.elevationGainM} m</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function StoryPanel({
+  topMatch,
+  plan,
+  targetName,
+}: {
+  topMatch?: MatchResult;
+  plan: TrainingSessionPlan;
+  targetName: string;
+}) {
+  return (
+    <div className="story-panel">
+      {topMatch && (
+        <div className="story-row">
+          <div className="story-head">
+            <span className="story-label">Closest UAE hill</span>
+            <span className="story-value">
+              {topMatch.hill.name} · {topMatch.score}% match
+            </span>
+          </div>
+          <div className="match-bar">
+            <span style={{ width: `${topMatch.score}%` }} />
+          </div>
+        </div>
+      )}
+      <div className="story-row">
+        <div className="story-head">
+          <span className="story-label">Combined session</span>
+          <span className="story-value">
+            {plan.coveragePct}% of {targetName}&rsquo;s climbing
+          </span>
+        </div>
+        <SessionBar plan={plan} />
+      </div>
+    </div>
+  );
+}
+
 function RouteSearch({
   sport,
   orianeConnected,
   youtubeConnected,
+  quickPicks,
 }: {
   sport: Sport;
   orianeConnected: boolean;
   youtubeConnected: boolean;
+  quickPicks?: ReactNode;
 }) {
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
@@ -350,13 +454,8 @@ function RouteSearch({
     : null;
 
   return (
-    <section className="section">
-      <div className="section-header">
-        <div>
-          <div className="section-kicker">Search · Your own route</div>
-          <h2 className="section-title">Find any {sportLabel} climb</h2>
-        </div>
-      </div>
+    <section className="hero-search">
+      <h2 className="hero-title">Find any {sportLabel} climb</h2>
       <form
         className="route-search"
         onSubmit={(e) => {
@@ -369,7 +468,7 @@ function RouteSearch({
           type="search"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Type a climb or trail, e.g. Col du Galibier"
+          placeholder="Search any climb or trail, e.g. Col du Galibier"
           aria-label="Search for a climb or trail"
         />
         {query && (
@@ -389,6 +488,7 @@ function RouteSearch({
           Find videos
         </button>
       </form>
+      {quickPicks}
       {customTarget && (
         <ClipFeedPanel
           key={`${customTarget.id}-${sport}`}
@@ -475,77 +575,51 @@ export function App() {
         </nav>
       </header>
 
-      <div className="status-strip">
-        <div>
-          <span
-            className={`status-dot ${orianeConnected ? "ready" : "waiting"}`}
-            aria-hidden="true"
-          />
-          {orianeConnected
-            ? "Oriane live social video search is connected (results cached to conserve credits)."
-            : "Oriane video feed is ready to connect — add your Oriane key to load real social clips."}
-        </div>
-        <span className="muted">Gather the Feeds · Dubai 2026</span>
-      </div>
-
       <RouteSearch
         sport={sport}
         orianeConnected={orianeConnected}
         youtubeConnected={youtubeConnected}
+        quickPicks={
+          <div className="climb-pills">
+            <span className="climb-pills-label">Featured</span>
+            {availableTargets.map((climb) => (
+              <button
+                key={climb.id}
+                type="button"
+                className={`climb-pill ${climb.id === target.id ? "active" : ""}`}
+                onClick={() => setTargetId(climb.id)}
+              >
+                {climb.name}
+              </button>
+            ))}
+          </div>
+        }
       />
 
       <section className="section">
-        <div className="section-header">
-          <div>
-            <div className="section-kicker">Flow 1 · Target climb</div>
-            <h2 className="section-title">Pick the climb you are preparing for</h2>
-          </div>
-        </div>
-
-        <div className="climb-pills">
-          {availableTargets.map((climb) => (
-            <button
-              key={climb.id}
-              type="button"
-              className={`climb-pill ${climb.id === target.id ? "active" : ""}`}
-              onClick={() => setTargetId(climb.id)}
-            >
-              {climb.name}
-            </button>
-          ))}
-        </div>
-
         <div className="grid-2">
-          <div className="card">
-            <h3>{target.name}</h3>
+          <div className="card target-card">
+            <div className="section-kicker">Your target climb</div>
+            <h3 className="climb-title">{target.name}</h3>
             <p className="muted">
               {target.location}, {target.country} · {target.surface}
             </p>
-
-            <div className="stats-row">
-              <div className="stat">
-                <div className="stat-label">Distance</div>
-                <div className="stat-value">{target.distanceKm} km</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Elevation</div>
-                <div className="stat-value">+{target.elevationGainM} m</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Avg grade</div>
-                <div className="stat-value">{target.avgGradePct}%</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Max grade</div>
-                <div className="stat-value">{target.maxGradePct}%</div>
-              </div>
-            </div>
+            <p className="stat-line">
+              {target.distanceKm} km · +{target.elevationGainM.toLocaleString("en-GB")} m ·{" "}
+              {target.avgGradePct}% avg · {target.maxGradePct}% max
+            </p>
 
             <ElevationChart primary={target} comparison={selectedLocal} />
+
+            <StoryPanel
+              topMatch={localMatches[0]}
+              plan={sessionPlan}
+              targetName={target.name}
+            />
           </div>
 
           <ClipFeedPanel
-            title="Real race & trail footage"
+            title="Real footage"
             climb={target}
             sport={sport}
             orianeConnected={orianeConnected}
@@ -623,6 +697,7 @@ export function App() {
             </p>
           )}
 
+          <SessionBar plan={sessionPlan} />
           <div className="session-blocks">
             {sessionPlan.blocks.map((block) => (
               <div key={block.label} className="block-card">
