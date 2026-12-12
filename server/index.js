@@ -361,7 +361,7 @@ app.get("/api/oriane/clips", async (req, res) => {
       const filters = {};
       if (attempt.length) {
         filters.caption = {
-          includesExactly: { values: apos(attempt), operator: "or" },
+          includesExactly: { values: attempt, operator: "or" },
         };
       }
       // Sport mode: the place must be named in the caption AND the post tagged with the sport
@@ -378,8 +378,13 @@ app.get("/api/oriane/clips", async (req, res) => {
       if (area && attempt.length === 1) {
         // Typed searches: fetch a wider pool (caption + exact hashtag), then keep only posts about the place
         const phrase = attempt[0];
-        const [byCaption, byTag] = await Promise.all([
+        // The other apostrophe style gets its own search, so it adds posts without crowding out the usual ones
+        const extra = apos(attempt).filter((v) => !attempt.includes(v));
+        const [byPhrase, byOtherApostrophe, byTag] = await Promise.all([
           orianeSearch(apiKey, filters, op, 30),
+          extra.length
+            ? orianeSearch(apiKey, { ...filters, caption: { includesExactly: { values: extra, operator: "or" } } }, op, 30)
+            : [],
           sportHashtags
             ? orianeSearch(
                 apiKey,
@@ -393,6 +398,7 @@ app.get("/api/oriane/clips", async (req, res) => {
               )
             : [],
         ]);
+        const byCaption = [...byPhrase, ...byOtherApostrophe];
         const seen = new Set();
         clips = [...byCaption, ...byTag]
           .filter((c) => !seen.has(c.id) && seen.add(c.id))
