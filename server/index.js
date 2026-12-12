@@ -69,8 +69,78 @@ function normalizeClip(item) {
     caption: item.caption || item.title || "",
     thumbnailUrl: item.thumbnailMediaUrl || "",
     sourceUrl: buildSourceUrl(item),
+    hashtags: Array.isArray(item.hashtags) ? item.hashtags : [],
   };
 }
+
+// ---- Is a post really about the typed place? ----
+const MODIFIER_BEFORE = new Set(["north", "south", "east", "west", "little", "upper", "lower", "new", "old", "great", "mini"]);
+const OK_AFTER = new Set(["national", "nature", "aerial", "cableway", "cable", "summit", "peak", "trail", "hike", "range", "massif", "via", "in", "is"]);
+const PASSIVE_BEFORE =
+  /(views?|vistas?|panorama)( \w+){0,2} (of|over|across|to|towards?)\s*$|(foot|base|edge|flanks?) of\s*$|along( the)?( \w+)? slopes of\s*$|(overlooking|facing|between|towards?|behind|below|beneath|backdrop of|shadow of|next to|near|from)\s*$/i;
+const CLIMB_WORDS =
+  /\b(climb\w*|hik\w*|summit\w*|up|ascen\w*|route|trail\w*|top|peak|took on|takes on|taking on|conquer\w*|gorge|scrambl\w*|trek\w*|walk\w*|ran|run\w*|rode|rid\w*)\b/i;
+const SPORT_WORDS = {
+  cycling: /\b(rid\w*|rode|cycl\w*|bike\w*|climb\w*|km|gravel)\b/i,
+  running: /\b(run\w*|ran|trail\w*|km|race)\b/i,
+  hiking: /\b(hik\w*|trail\w*|summit\w*|trek\w*|climb\w*|peak|scrambl\w*|walk\w*)\b/i,
+};
+
+const NEARBY_WORDS = {
+  cycling: /\b(rid(e|ing)|rode|cycl\w*|bike ride|km)\b/i,
+  running: /\b(trail ?run\w*|run(ning)?|ran)\b/i,
+  hiking: /\b(hik\w*|trail\w*|summit\w*|trek\w*|scrambl\w*)\b/i,
+};
+
+function nearlyEqual(a, b) {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1 || b.length < 8) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  const tail = (x, n) => x.slice(i + n);
+  return tail(a, 1) === tail(b, 1) || tail(a, 1) === tail(b, 0) || tail(a, 0) === tail(b, 1);
+}
+
+function isListicle(caption) {
+  const pins = (caption.match(/📍/gu) || []).length;
+  const bullets = (caption.match(/(^|\n)\s*(•|-|–|\d+[.)])\s/g) || []).length + (caption.match(/•/g) || []).length;
+  return pins >= 3 || bullets >= 3;
+}
+
+function aboutPlace(clip, phrase, sport) {
+  const caption = clip.caption || "";
+  if (isListicle(caption)) return false;
+  const tag = phrase.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const tagged = (clip.hashtags || []).some((h) => nearlyEqual(String(h).toLowerCase().replace(/[^a-z0-9]/g, ""), tag));
+  const words = phrase.trim().split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(^|[^\\p{L}])(${words.join("\\s+")})(?![\\p{L}])`, "giu");
+  let mentions = 0;
+  let strong = false;
+  let early = false;
+  for (const m of caption.matchAll(re)) {
+    mentions++;
+    const start = m.index + m[1].length;
+    const end = start + m[2].length;
+    const before = caption.slice(Math.max(0, start - 40), start);
+    const after = caption.slice(end, end + 40);
+    const prevWord = (before.match(/(\p{L}+)\s+$/u) || [])[1] || "";
+    const nextWord = (after.match(/^\s+(\p{L}+)/u) || [])[1] || "";
+    if (MODIFIER_BEFORE.has(prevWord.toLowerCase())) continue;
+    if (/^\p{Lu}/u.test(prevWord) && !/[.!?:\n]\s*\p{L}+\s+$/u.test(before) && before.trim() !== prevWord) continue;
+    if (/^\p{Lu}/u.test(nextWord) && !OK_AFTER.has(nextWord.toLowerCase())) continue;
+    if (PASSIVE_BEFORE.test(before)) continue;
+    const climbNear = CLIMB_WORDS.test(before.slice(-30)) || CLIMB_WORDS.test(after.slice(0, 30));
+    if (climbNear || (start < 100 && (tagged || caption.length < 160 || SPORT_WORDS[sport]?.test(caption)))) strong = true;
+    if (start < 100) early = true;
+  }
+  // A post that opens about another landmark ("HIKING LION'S HEAD ...") only mentions the place in passing
+  const lead = caption.slice(0, 100);
+  const otherLandmark = /(\p{Lu}[\p{L}’']+\s){1,2}(Head|Peak|Kop|Mountain|Pass|Trail|Gorge|Falls|Hill|HEAD|PEAK|PASS|TRAIL)\b/u.exec(lead);
+  if (strong && !early && !tagged && otherLandmark && !re.test(otherLandmark[0])) return false;
+  if (strong) return true;
+  return tagged && mentions === 0;
+}
+
 
 app.get("/api/health", (_req, res) => {
   res.json({
@@ -224,13 +294,14 @@ app.get("/api/oriane/clips", async (req, res) => {
   const sportHashtags = SPORT_HASHTAGS[sport];
   const hashtag = String(req.query.hashtag || "").trim();
   const area = req.query.area === "1";
+  const wantNearby = area && req.query.nearby === "1";
   const limit = Math.min(area ? 12 : 8, Math.max(1, Number(req.query.limit || 4)));
 
   if (!q && !hashtag) {
     return res.status(400).json({ error: "Provide q or hashtag query parameter." });
   }
 
-  const cacheKey = `${sport}|${q.toLowerCase()}|${hashtag.toLowerCase()}|${limit}|${area}`;
+  const cacheKey = `${sport}|${q.toLowerCase()}|${hashtag.toLowerCase()}|${limit}|${area}|${wantNearby}`;
   const cached = clipCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
     return res.json({ ...cached.body, cached: true });
@@ -262,7 +333,34 @@ app.get("/api/oriane/clips", async (req, res) => {
           includesFuzzy: { values: [hashtag], operator: "or" },
         };
       }
-      clips = await orianeSearch(apiKey, filters, sportHashtags && attempt.length ? "and" : "or", limit);
+      const op = sportHashtags && attempt.length ? "and" : "or";
+      if (area && attempt.length === 1) {
+        // Typed searches: fetch a wider pool (caption + exact hashtag), then keep only posts about the place
+        const phrase = attempt[0];
+        const [byCaption, byTag] = await Promise.all([
+          orianeSearch(apiKey, filters, op, 30),
+          sportHashtags
+            ? orianeSearch(
+                apiKey,
+                {
+                  hashtags: {
+                    includesFuzzy: { values: [phrase.toLowerCase().replace(/[^a-z0-9]/g, "")], operator: "or" },
+                  },
+                },
+                "and",
+                20
+              )
+            : [],
+        ]);
+        const seen = new Set();
+        clips = [...byCaption, ...byTag]
+          .filter((c) => !seen.has(c.id) && seen.add(c.id))
+          .filter((c) => aboutPlace(c, phrase, sport))
+          .filter((c) => !sportHashtags || byCaption.includes(c) || SPORT_WORDS[sport].test(c.caption))
+          .sort((x, y) => (y.viewsCount || 0) - (x.viewsCount || 0));
+      } else {
+        clips = await orianeSearch(apiKey, filters, op, limit);
+      }
       matchedQuery = attempt.join(" | ");
       if (clips.length) break;
     }
@@ -273,7 +371,7 @@ app.get("/api/oriane/clips", async (req, res) => {
     let place = null;
     if (area && sportHashtags) {
       place = (await geocode(q)) || (matchedQuery !== q ? await geocode(matchedQuery) : null);
-      if (place) {
+      if (place && wantNearby) {
         const nearby = await orianeSearch(
           apiKey,
           {
@@ -284,7 +382,9 @@ app.get("/api/oriane/clips", async (req, res) => {
           limit
         );
         const seen = new Set(clips.map((c) => c.id));
-        for (const c of nearby) if (!seen.has(c.id)) clips.push({ ...c, foundBy: "nearby" });
+        for (const c of nearby)
+          if (!seen.has(c.id) && NEARBY_WORDS[sport].test(c.caption) && !isListicle(c.caption))
+            clips.push({ ...c, foundBy: "nearby" });
       }
       // Keep every clip but vary the order: take creators in turns, most viewed first
       const byCreator = new Map();

@@ -94,6 +94,7 @@ function ClipFeedPanel({
   const [error, setError] = useState<string | null>(null);
   const [matchedQuery, setMatchedQuery] = useState<string | null>(null);
   const [placeName, setPlaceName] = useState<string | null>(null);
+  const [withNearby, setWithNearby] = useState(false);
   const [visible, setVisible] = useState(climb.area ? 4 : 99);
   const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
   const markBroken = (id: string) => setBrokenThumbs((prev) => new Set(prev).add(id));
@@ -121,6 +122,7 @@ function ClipFeedPanel({
       limit: climb.area ? "12" : "3",
     });
     if (climb.area) params.set("area", "1");
+    if (climb.area && withNearby) params.set("nearby", "1");
 
     fetch(`/api/oriane/clips?${params.toString()}`)
       .then(async (res) => {
@@ -145,7 +147,9 @@ function ClipFeedPanel({
     return () => {
       cancelled = true;
     };
-  }, [climb.id, climb.orianeQuery, climb.orianeHashtag, sport, orianeConnected]);
+  }, [climb.id, climb.orianeQuery, climb.orianeHashtag, sport, orianeConnected, withNearby]);
+
+  useEffect(() => setWithNearby(false), [climb.id, sport]);
 
   return (
     <div className="card oriane-slot">
@@ -158,10 +162,21 @@ function ClipFeedPanel({
               No posts named &ldquo;{climb.orianeQuery}&rdquo; exactly, so showing posts that mention &ldquo;{matchedQuery}&rdquo;.
             </p>
           )}
-        {placeName && clips.length > 0 && (
-          <p className="muted search-note">
-            Includes {sport === "cycling" ? "rides" : sport === "running" ? "runs" : "hikes"} posted from the area around {placeName}.
-          </p>
+        {climb.area && !loading && (
+          <div className="nearby-toggle">
+            <span className="muted">
+              {withNearby
+                ? `Showing posts about ${climb.name}, plus other ${sport === "cycling" ? "rides" : sport === "running" ? "runs" : "hikes"} posted nearby (marked Nearby).`
+                : `Only posts that are about ${climb.name}. Lists, passing mentions and other places with the same name are left out.`}
+            </span>
+            {placeName && (
+              <button type="button" className="link-btn" onClick={() => setWithNearby((v) => !v)}>
+                {withNearby
+                  ? `Only ${climb.name}`
+                  : `Also show other ${sport === "cycling" ? "rides" : sport === "running" ? "runs" : "hikes"} nearby`}
+              </button>
+            )}
+          </div>
         )}
       </div>
 
