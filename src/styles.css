@@ -2,13 +2,13 @@
   --bg: #f5f6f8;
   --surface: #ffffff;
   --surface-subtle: #eef0f3;
-  --text: #0e1116;
+  --text: #111827;
   --text-muted: #5f6775;
   --border: #e3e6eb;
-  --accent: #fc4c02;
-  --accent-soft: rgba(252, 76, 2, 0.1);
+  --accent: #1b2b4b;
+  --accent-soft: rgba(27, 43, 75, 0.08);
   --accent-fg: #ffffff;
-  --secondary-line: #2f6fed;
+  --secondary-line: #8e98a8;
   --radius: 14px;
   --font: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-display: "Plus Jakarta Sans", "DM Sans", system-ui, sans-serif;
@@ -743,8 +743,8 @@ body {
 }
 
 .seg-1 {
-  background: var(--secondary-line);
-  color: #ffffff;
+  background: #dfe4ec;
+  color: var(--accent);
 }
 
 .seg-meta {
