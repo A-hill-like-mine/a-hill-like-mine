@@ -557,7 +557,9 @@ async function measureClimb(q, sport) {
   else if (routes.length) {
     const closest = Math.min(...routes.map((r) => r.snap));
     routes.splice(0, routes.length, ...routes.filter((r) => r.snap <= closest + 500));
-    via += `, which stops about ${(closest / 1000).toFixed(1)} km short of the top`;
+    // Finish each path with a straight line over the terrain to the top
+    for (const r of routes) r.path = [...r.path, top];
+    via += `, which stops about ${(closest / 1000).toFixed(1)} km short of the top, then a straight line over the terrain for the rest`;
   }
   const straightLine = () => {
     // Biggest climb that is no more than twice the sport's usual gradient
@@ -611,7 +613,7 @@ async function measureClimb(q, sport) {
   const lowest = [...routes].sort((a, b) => a.c.m - b.c.m).slice(0, 2);
   let best = await measure([...new Set([...shortest, ...lowest])]);
   // A path that stops short of the top and far below it is no good: use the straight line instead
-  if (via.includes("short of the top") && (!best || best.E[best.E.length - 1] < topM - 300)) {
+  if (via.includes("short of the top") && !best) {
     const line = straightLine();
     const alt = line.length ? await measure(line) : null;
     if (alt) {
