@@ -149,16 +149,17 @@ app.get("/api/oriane/clips", async (req, res) => {
   const captions = q.split("|").map((v) => v.trim()).filter(Boolean);
   const sportHashtags = SPORT_HASHTAGS[sport];
   const hashtag = String(req.query.hashtag || "").trim();
-  const limit = Math.min(8, Math.max(1, Number(req.query.limit || 4)));
+  const area = req.query.area === "1";
+  const limit = Math.min(area ? 12 : 8, Math.max(1, Number(req.query.limit || 4)));
 
   if (!q && !hashtag) {
     return res.status(400).json({ error: "Provide q or hashtag query parameter." });
   }
 
-  const cacheKey = `${sport}|${q.toLowerCase()}|${hashtag.toLowerCase()}|${limit}`;
+  const cacheKey = `${sport}|${q.toLowerCase()}|${hashtag.toLowerCase()}|${limit}|${area}`;
   const cached = clipCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
-    return res.json({ clips: cached.clips, matchedQuery: cached.matchedQuery, cached: true });
+    return res.json({ ...cached.body, cached: true });
   }
 
   // A typed route like "Cathedral Peak South Africa" rarely appears word-for-word in captions,
@@ -187,45 +188,103 @@ app.get("/api/oriane/clips", async (req, res) => {
           includesFuzzy: { values: [hashtag], operator: "or" },
         };
       }
-
-      const upstream = await fetch(
-        `https://connect.oriane.xyz/rest/contents/search?limit=${limit}&projection=basic&sort=viewsCount:desc`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            operator: sportHashtags && attempt.length ? "and" : "or",
-            filters,
-          }),
-        }
-      );
-
-      if (!upstream.ok) {
-        const errText = await upstream.text();
-        return res.status(upstream.status).json({
-          error: "Oriane search failed.",
-          detail: errText.slice(0, 300),
-        });
-      }
-
-      const payload = await upstream.json();
-      clips = (payload?.data?.results ?? []).map(normalizeClip);
+      clips = await orianeSearch(apiKey, filters, sportHashtags && attempt.length ? "and" : "or", limit);
       matchedQuery = attempt.join(" | ");
       if (clips.length) break;
     }
+    clips = clips.map((c) => ({ ...c, foundBy: "caption" }));
 
-    clipCache.set(cacheKey, { cachedAt: Date.now(), clips, matchedQuery });
-    return res.json({ clips, matchedQuery, cached: false });
+    // Area mode (typed searches): also pull sport-tagged posts geotagged around the place,
+    // so hikes in the same area are found even when the caption never names it.
+    let place = null;
+    if (area && sportHashtags) {
+      place = (await geocode(q)) || (matchedQuery !== q ? await geocode(matchedQuery) : null);
+      if (place) {
+        const nearby = await orianeSearch(
+          apiKey,
+          {
+            locationCoordinates: { includes: { values: [place.box] } },
+            hashtags: { includesFuzzy: { values: sportHashtags, operator: "or" } },
+          },
+          "and",
+          limit
+        );
+        const seen = new Set(clips.map((c) => c.id));
+        for (const c of nearby) if (!seen.has(c.id)) clips.push({ ...c, foundBy: "nearby" });
+      }
+      // Keep every clip but vary the order: take creators in turns, most viewed first
+      const byCreator = new Map();
+      for (const c of clips.sort((x, y) => (y.viewsCount || 0) - (x.viewsCount || 0))) {
+        const key = c.creatorHandle || c.creatorName;
+        if (!byCreator.has(key)) byCreator.set(key, []);
+        byCreator.get(key).push(c);
+      }
+      const queues = [...byCreator.values()];
+      clips = [];
+      while (queues.some((q) => q.length)) for (const q of queues) if (q.length) clips.push(q.shift());
+    }
+
+    const body = { clips, matchedQuery, place: place && { name: place.name } };
+    clipCache.set(cacheKey, { cachedAt: Date.now(), body });
+    return res.json({ ...body, cached: false });
   } catch (err) {
     return res.status(502).json({
-      error: "Failed to reach Oriane API.",
+      error: err instanceof OrianeError ? "Oriane search failed." : "Failed to reach Oriane API.",
       detail: err instanceof Error ? err.message : String(err),
     });
   }
 });
+
+class OrianeError extends Error {}
+
+async function orianeSearch(apiKey, filters, operator, limit) {
+  const upstream = await fetch(
+    `https://connect.oriane.xyz/rest/contents/search?limit=${limit}&projection=basic&sort=viewsCount:desc`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ operator, filters }),
+    }
+  );
+  if (!upstream.ok) throw new OrianeError((await upstream.text()).slice(0, 300));
+  const payload = await upstream.json();
+  return (payload?.data?.results ?? []).map(normalizeClip);
+}
+
+// Find a typed place on OpenStreetMap; search box is at least ~13 km around it, at most ~55 km
+const geoCache = new Map();
+async function geocode(text) {
+  const key = text.toLowerCase();
+  if (geoCache.has(key)) return geoCache.get(key);
+  let place = null;
+  try {
+    const r = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(text)}`,
+      { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
+    );
+    const [hit] = r.ok ? await r.json() : [];
+    if (hit) {
+      const lat = Number(hit.lat);
+      const lon = Number(hit.lon);
+      const [s, n, w, e] = (hit.boundingbox || []).map(Number);
+      const halfLat = Math.min(0.5, Math.max(0.12, (n - s) / 2 || 0));
+      const halfLon = Math.min(0.5, Math.max(0.12, (e - w) / 2 || 0));
+      place = {
+        name: hit.display_name.split(",").slice(0, 2).join(",").trim(),
+        box: {
+          minLatitude: lat - halfLat,
+          maxLatitude: lat + halfLat,
+          minLongitude: lon - halfLon,
+          maxLongitude: lon + halfLon,
+        },
+      };
+    }
+  } catch {
+    place = null;
+  }
+  geoCache.set(key, place);
+  return place;
+}
 
 app.use(express.static(distDir));
 app.get("*", (_req, res) => {

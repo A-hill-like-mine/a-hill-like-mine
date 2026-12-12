@@ -830,3 +830,29 @@ body {
   color: var(--accent);
   font-size: 13px;
 }
+
+.nearby-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--secondary-line);
+  color: var(--secondary-line);
+}
+
+.show-more {
+  align-self: center;
+  margin-top: 4px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.show-more:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}

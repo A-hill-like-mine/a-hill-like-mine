@@ -19,7 +19,9 @@ interface HealthResponse {
   youtubeConnected?: boolean;
 }
 
-type VideoTarget = Pick<ClimbProfile, "id" | "name" | "orianeQuery" | "orianeHashtag" | "orianeCaptions">;
+type VideoTarget = Pick<ClimbProfile, "id" | "name" | "orianeQuery" | "orianeHashtag" | "orianeCaptions"> & {
+  area?: boolean;
+};
 
 const YOUTUBE_SPORT_WORDS: Record<Sport, string> = {
   cycling: "cycling",
@@ -28,6 +30,7 @@ const YOUTUBE_SPORT_WORDS: Record<Sport, string> = {
 };
 
 interface OrianeClip {
+  foundBy?: "caption" | "nearby";
   id: string;
   platform: string;
   platformId: string;
@@ -88,12 +91,15 @@ function ClipFeedPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [matchedQuery, setMatchedQuery] = useState<string | null>(null);
+  const [placeName, setPlaceName] = useState<string | null>(null);
+  const [visible, setVisible] = useState(climb.area ? 4 : 99);
   const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
   const markBroken = (id: string) => setBrokenThumbs((prev) => new Set(prev).add(id));
   const withThumbs = clips.filter((c) => c.thumbnailUrl && !brokenThumbs.has(c.id));
   const shown = withThumbs.length > 0 ? withThumbs : clips;
   const hero = withThumbs.length > 0 ? withThumbs[0] : null;
-  const rows = hero ? shown.slice(1) : shown;
+  const rows = (hero ? shown.slice(1) : shown).slice(0, visible - (hero ? 1 : 0));
+  const hiddenCount = shown.length - (hero ? 1 : 0) - rows.length;
 
   useEffect(() => {
     if (!orianeConnected) return;
@@ -105,14 +111,18 @@ function ClipFeedPanel({
       q: (climb.orianeCaptions ?? [climb.orianeQuery]).join("|"),
       hashtag: climb.orianeHashtag,
       sport,
-      limit: "3",
+      limit: climb.area ? "12" : "3",
     });
+    if (climb.area) params.set("area", "1");
 
     fetch(`/api/oriane/clips?${params.toString()}`)
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Could not load clips");
-        if (!cancelled) setMatchedQuery(data.matchedQuery ?? null);
+        if (!cancelled) {
+          setMatchedQuery(data.matchedQuery ?? null);
+          setPlaceName(data.place?.name ?? null);
+        }
         return data.clips as OrianeClip[];
       })
       .then((items) => {
@@ -141,6 +151,11 @@ function ClipFeedPanel({
               No posts named &ldquo;{climb.orianeQuery}&rdquo; exactly, so showing posts that mention &ldquo;{matchedQuery}&rdquo;.
             </p>
           )}
+        {placeName && clips.length > 0 && (
+          <p className="muted search-note">
+            Includes {sport === "cycling" ? "rides" : sport === "running" ? "runs" : "hikes"} posted from the area around {placeName}.
+          </p>
+        )}
       </div>
 
       {!orianeConnected ? (
@@ -192,6 +207,7 @@ function ClipFeedPanel({
                 <div className="clip-meta-top">
                   <span className="platform-tag">{formatPlatform(hero.platform)}</span>
                   <span className="clip-creator">@{hero.creatorHandle || hero.creatorName}</span>
+                  {hero.foundBy === "nearby" && <span className="nearby-tag">Nearby</span>}
                 </div>
                 {hero.caption && (
                   <p className="clip-caption">
@@ -236,6 +252,7 @@ function ClipFeedPanel({
                   <span className="clip-creator">
                     @{clip.creatorHandle || clip.creatorName}
                   </span>
+                  {clip.foundBy === "nearby" && <span className="nearby-tag">Nearby</span>}
                 </div>
                 <p className="clip-caption">
                   {clip.caption ? clip.caption.slice(0, 95) : climb.name}
@@ -256,6 +273,11 @@ function ClipFeedPanel({
               </div>
             </a>
           ))}
+          {hiddenCount > 0 && (
+            <button type="button" className="show-more" onClick={() => setVisible((v) => v + 4)}>
+              Show more ({hiddenCount})
+            </button>
+          )}
         </div>
       )}
 
@@ -461,6 +483,7 @@ function RouteSearch({
         orianeQuery: query,
         orianeHashtag: query.toLowerCase().replace(/[^a-z0-9]/g, ""),
         orianeCaptions: [query],
+        area: true,
       }
     : null;
 
