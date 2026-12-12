@@ -919,7 +919,7 @@ export function App() {
                   <ElevationChart primary={target} comparison={selectedLocal} />
                   <p className="search-note">
                     Approximate profile, worked out automatically: the app found {target.location} (
-                    {target.country}) on OpenStreetMap, followed {profileVia} up to it and read the heights from satellite data (SRTM, 30 m). The real start may differ.
+                    {target.country}) on OpenStreetMap and followed {profileVia}. Heights come from satellite data (SRTM, 30 m). The real start may differ.
                   </p>
                   <StoryPanel topMatch={localMatches[0]} plan={sessionPlan} targetName={target.name} />
                 </>
