@@ -675,6 +675,59 @@ function RouteSearch({
   );
 }
 
+interface WatchTip {
+  text: string;
+  about: string;
+  clip: OrianeClip;
+}
+
+function WatchOut({ route, place, sport }: { route: string; place: string; sport: Sport }) {
+  const [tips, setTips] = useState<WatchTip[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    setTips(null);
+    setError("");
+    fetch(`/api/oriane/tips?${new URLSearchParams({ route, place, sport })}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) throw new Error(data.error || "Could not reach Oriane.");
+        setTips(data.tips);
+      })
+      .catch((err) => !cancelled && setError(err instanceof Error ? err.message : "Could not reach Oriane."));
+    return () => {
+      cancelled = true;
+    };
+  }, [route, place, sport]);
+  if (error) return <p className="search-note">{error}</p>;
+  if (!tips) return <p className="search-note">Reading what people say about {route || place} on Oriane…</p>;
+  if (!tips.length)
+    return (
+      <p className="search-note">
+        No Oriane posts about {route || place} mention starts, signs, getting lost, closures or similar problems yet.
+      </p>
+    );
+  return (
+    <div className="watch-out">
+      <p className="search-note">
+        Quoted word for word from real posts found by Oriane. These are people's own experiences, not checked by us.
+      </p>
+      <ul>
+        {tips.map((t, i) => (
+          <li key={i}>
+            <q>{t.text}</q>
+            <a href={t.clip.sourceUrl} target="_blank" rel="noreferrer">
+              {t.clip.platform.charAt(0).toUpperCase() + t.clip.platform.slice(1)} · @{t.clip.creatorHandle} ·{" "}
+              {formatDate(t.clip.publishedAt)} · {formatViews(t.clip.viewsCount)} · about {t.about}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 interface RouteOption {
   distanceKm: number;
   elevationGainM: number;
@@ -714,6 +767,7 @@ export function App() {
 
   const [routeOptions, setRouteOptions] = useState<RouteOption[]>([]);
   const [routePick, setRoutePick] = useState(0);
+  const [targetTab, setTargetTab] = useState<"profile" | "watch">("profile");
   const [profilePlace, setProfilePlace] = useState({ name: "", country: "" });
   const [profileState, setProfileState] = useState<"idle" | "loading" | string>("idle");
   const chosenRoute = routeOptions[routePick] ?? routeOptions[0];
@@ -913,15 +967,41 @@ export function App() {
                       ))}
                     </div>
                   )}
-                  <p className="stat-line">
-                    {target.distanceKm} km · +{target.elevationGainM.toLocaleString("en-GB")} m ·{" "}
-                    {target.avgGradePct}% avg · {target.maxGradePct}% max
-                  </p>
-                  <ElevationChart primary={target} comparison={selectedLocal} />
-                  <p className="search-note">
-                    Approximate profile, worked out automatically: the app found {target.location} (
-                    {target.country}) on OpenStreetMap and followed {profileVia}. Heights come from satellite data (SRTM, 30 m). The real start may differ.
-                  </p>
+                  <div className="target-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={targetTab === "profile"}
+                      className={targetTab === "profile" ? "active" : ""}
+                      onClick={() => setTargetTab("profile")}
+                    >
+                      Hill profile
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={targetTab === "watch"}
+                      className={targetTab === "watch" ? "active" : ""}
+                      onClick={() => setTargetTab("watch")}
+                    >
+                      Watch out for
+                    </button>
+                  </div>
+                  {targetTab === "watch" ? (
+                    <WatchOut route={chosenRoute?.routeName ?? ""} place={query} sport={sport} />
+                  ) : (
+                    <>
+                      <p className="stat-line">
+                        {target.distanceKm} km · +{target.elevationGainM.toLocaleString("en-GB")} m ·{" "}
+                        {target.avgGradePct}% avg · {target.maxGradePct}% max
+                      </p>
+                      <ElevationChart primary={target} comparison={selectedLocal} />
+                      <p className="search-note">
+                        Approximate profile, worked out automatically: the app found {target.location} (
+                        {target.country}) on OpenStreetMap and followed {profileVia}. Heights come from satellite data (SRTM, 30 m). The real start may differ.
+                      </p>
+                    </>
+                  )}
                   <StoryPanel topMatch={localMatches[0]} plan={sessionPlan} targetName={target.name} />
                 </>
               ) : profileState === "loading" ? (

@@ -138,7 +138,7 @@ function aboutPlace(clip, phrase, sport) {
   }
   // A post that opens about another landmark ("HIKING LION'S HEAD ...") only mentions the place in passing
   const lead = caption.slice(0, 100);
-  const otherLandmark = /(\p{Lu}[\p{L}’']+\s){1,2}(Head|Peak|Kop|Mountain|Pass|Trail|Gorge|Falls|Hill|HEAD|PEAK|PASS|TRAIL)\b/u.exec(lead);
+  const otherLandmark = /(\p{Lu}[\p{L}’']+\s){1,2}(Head|Peak|Pike|Fell|Kop|Mountain|Pass|Trail|Gorge|Falls|Hill|HEAD|PEAK|PIKE|PASS|TRAIL)\b/u.exec(lead);
   if (strong && !early && !tagged && otherLandmark && !re.test(otherLandmark[0])) return false;
   if (strong) return true;
   return tagged && mentions === 0;
@@ -413,6 +413,64 @@ app.get("/api/oriane/clips", async (req, res) => {
       error: err instanceof OrianeError ? "Oriane search failed." : "Failed to reach Oriane API.",
       detail: err instanceof Error ? err.message : String(err),
     });
+  }
+});
+
+// Real things to watch out for, quoted word for word from Oriane posts about the route or place
+const WATCH_OUT =
+  /\b(start(ing)? (point|points|spot)s?|two starts|trail ?head|car ?park|parking|signs?|signage|signposted|unmarked|poorly marked|lost|wrong (turn|way|path)|confus\w*|navigat\w*|hard to find|couldn'?t find|scrambl\w*|chains|ladders?|loose|slippery|exposed|vertigo|windy|strong winds?|mist|fog|heat|sun ?(burn|screen|cream)|no shade|enough water|bring water|closed|closure|permit|knees|rescue|careful|warning|avoid|crowded|baboons?|snakes?|head ?torch|head ?lamp|underestimate|start early|go early)\b/i;
+// Race reports, events and adverts mention hazards that don't apply to an everyday hike
+const NOT_A_HIKE = /\b(race|racing|registered|participants|aid station|marathon|ultra|utct|clean ?up|litter|wingsuit|for sale|bedrooms?|documentary|princess|prince)\b/i;
+const tipCache = new Map();
+
+app.get("/api/oriane/tips", async (req, res) => {
+  const apiKey = process.env.ORIANE_API_KEY;
+  if (!apiKey) return res.status(503).json({ error: "Oriane API key is not connected yet." });
+  const route = String(req.query.route || "").trim();
+  const place = String(req.query.place || "").trim();
+  const sport = String(req.query.sport || "").trim().toLowerCase();
+  const names = [...new Set([route, place].filter(Boolean))];
+  if (!names.length) return res.status(400).json({ error: "Missing route or place." });
+  const key = `${sport}|${names.join("|").toLowerCase()}`;
+  const hit = tipCache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 3600 * 1000) return res.json(hit.body);
+  try {
+    const tips = [];
+    const seenClip = new Set();
+    const seenText = new Set();
+    for (const name of names) {
+      const found = await orianeSearch(
+        apiKey,
+        { caption: { includesExactly: { values: [name], operator: "or" } } },
+        "and",
+        50
+      );
+      for (const clip of found) {
+        const caption = clip.caption || "";
+        const prefix = caption.slice(0, 80).toLowerCase();
+        if (seenClip.has(clip.id) || seenClip.has(prefix)) continue;
+        seenClip.add(clip.id);
+        seenClip.add(prefix);
+        if (OFF_TOPIC.test(caption) || NOT_A_HIKE.test(caption) || !aboutPlace(clip, name, sport)) continue;
+        if (SPORT_WORDS[sport] && !SPORT_WORDS[sport].test(caption) && !CLIMB_WORDS.test(caption)) continue;
+        const sentences = caption
+          .split(/(?<=[.!?])\s+|\n+|\s*[📍👉•⚠️❗]+\s*/u)
+          .map((t) => t.replace(/#[\p{L}0-9_]+/gu, "").replace(/\s+/g, " ").trim())
+          .filter((t) => t.length >= 30 && t.length <= 280 && WATCH_OUT.test(t) && !/@\w+/.test(t.slice(0, 20)));
+        for (const text of sentences.slice(0, 2)) {
+          const k = text.toLowerCase().slice(0, 60);
+          if (seenText.has(k)) continue;
+          seenText.add(k);
+          tips.push({ text, about: name, clip });
+        }
+      }
+      if (tips.length >= 8) break;
+    }
+    const body = { tips: tips.slice(0, 8) };
+    tipCache.set(key, { at: Date.now(), body });
+    return res.json(body);
+  } catch (err) {
+    return res.status(502).json({ error: "Oriane search failed.", detail: err instanceof Error ? err.message : String(err) });
   }
 });
 
