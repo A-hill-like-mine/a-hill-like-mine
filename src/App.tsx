@@ -675,6 +675,19 @@ function RouteSearch({
   );
 }
 
+interface RouteOption {
+  distanceKm: number;
+  elevationGainM: number;
+  avgGradePct: number;
+  maxGradePct: number;
+  summitM: number;
+  start: [number, number];
+  profileMeters: number[];
+  via: string;
+  startName?: string;
+  clipCount?: number;
+}
+
 export function App() {
   const [sport, setSport] = useState<Sport>("cycling");
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -698,11 +711,38 @@ export function App() {
       }
     : null;
 
-  const [searchProfile, setSearchProfile] = useState<ClimbProfile | null>(null);
+  const [routeOptions, setRouteOptions] = useState<RouteOption[]>([]);
+  const [routePick, setRoutePick] = useState(0);
+  const [profilePlace, setProfilePlace] = useState({ name: "", country: "" });
   const [profileState, setProfileState] = useState<"idle" | "loading" | string>("idle");
-  const [profileVia, setProfileVia] = useState("");
+  const chosenRoute = routeOptions[routePick] ?? routeOptions[0];
+  const profileVia = chosenRoute?.via ?? "";
+  const searchProfile = useMemo<ClimbProfile | null>(
+    () =>
+      chosenRoute && query
+        ? {
+            id: `search-${query.toLowerCase()}-${sport}-${routePick}`,
+            name: query,
+            location: profilePlace.name,
+            country: profilePlace.country,
+            sports: [sport],
+            distanceKm: chosenRoute.distanceKm,
+            elevationGainM: chosenRoute.elevationGainM,
+            avgGradePct: chosenRoute.avgGradePct,
+            maxGradePct: chosenRoute.maxGradePct,
+            surface: "Approximate profile",
+            orianeQuery: query,
+            orianeHashtag: query.toLowerCase().replace(/[^a-z0-9]/g, ""),
+            summitM: chosenRoute.summitM,
+            start: chosenRoute.start,
+            profileMeters: chosenRoute.profileMeters,
+          }
+        : null,
+    [chosenRoute, query, sport, routePick, profilePlace]
+  );
   useEffect(() => {
-    setSearchProfile(null);
+    setRouteOptions([]);
+    setRoutePick(0);
     if (!query) {
       setProfileState("idle");
       return;
@@ -714,24 +754,8 @@ export function App() {
         const data = await res.json();
         if (cancelled) return;
         if (!res.ok) throw new Error(data.error || "Could not measure this climb.");
-        setSearchProfile({
-          id: `search-${query.toLowerCase()}-${sport}`,
-          name: query,
-          location: data.name,
-          country: data.country,
-          sports: [sport],
-          distanceKm: data.distanceKm,
-          elevationGainM: data.elevationGainM,
-          avgGradePct: data.avgGradePct,
-          maxGradePct: data.maxGradePct,
-          surface: "Approximate profile",
-          orianeQuery: query,
-          orianeHashtag: query.toLowerCase().replace(/[^a-z0-9]/g, ""),
-          summitM: data.summitM,
-          start: data.start,
-          profileMeters: data.profileMeters,
-        });
-        setProfileVia(data.via);
+        setProfilePlace({ name: data.name, country: data.country });
+        setRouteOptions(data.options?.length ? data.options : [data]);
         setProfileState("idle");
       })
       .catch((err) => {
@@ -866,6 +890,28 @@ export function App() {
               <PlaceDescription key={query} query={query} bare />
               {searchProfile ? (
                 <>
+                  {routeOptions.length > 1 && (
+                    <div className="route-options" role="group" aria-label="Ways up">
+                      {routeOptions.map((o, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          className={`route-option ${i === routePick ? "active" : ""}`}
+                          onClick={() => setRoutePick(i)}
+                        >
+                          <strong>{o.startName ? `From ${o.startName}` : `Route ${i + 1}`}</strong>
+                          <span>
+                            {o.distanceKm} km · +{o.elevationGainM.toLocaleString("en-GB")} m · {o.avgGradePct}%
+                          </span>
+                          {o.clipCount != null && (
+                            <span>
+                              {o.clipCount} Oriane {o.clipCount === 1 ? "clip" : "clips"}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <p className="stat-line">
                     {target.distanceKm} km · +{target.elevationGainM.toLocaleString("en-GB")} m ·{" "}
                     {target.avgGradePct}% avg · {target.maxGradePct}% max

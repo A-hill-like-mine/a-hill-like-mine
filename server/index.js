@@ -107,6 +107,9 @@ function isListicle(caption) {
   return pins >= 3 || bullets >= 3;
 }
 
+// News and driving posts are about the place, but not about going up it
+const OFF_TOPIC = /\b(wild ?fires?|on fire|blaze|bushfire|scenic (route|drive)|road trip|drive along)\b/i;
+
 function aboutPlace(clip, phrase, sport) {
   const caption = clip.caption || "";
   if (isListicle(caption)) return false;
@@ -355,7 +358,11 @@ app.get("/api/oriane/clips", async (req, res) => {
         const seen = new Set();
         clips = [...byCaption, ...byTag]
           .filter((c) => !seen.has(c.id) && seen.add(c.id))
-          .filter((c) => aboutPlace(c, phrase, sport))
+          .filter((c) => aboutPlace(c, phrase, sport) && !OFF_TOPIC.test(c.caption || ""))
+          .filter((c) => {
+            const k = (c.caption || "").slice(0, 80).toLowerCase();
+            return !k || (!seen.has(k) && seen.add(k));
+          })
           .filter((c) => !sportHashtags || byCaption.includes(c) || SPORT_WORDS[sport].test(c.caption))
           .sort((x, y) => (y.viewsCount || 0) - (x.viewsCount || 0));
       } else {
@@ -525,12 +532,14 @@ async function measureClimb(q, sport) {
   const profile = sport === "cycling" ? "bike" : "foot";
   // Try starts at every distance (the lowest point on each ring), not just the far-away valleys
   const all = ring
-    .map((p, i) => ({ p, m: ringM[i], r: radii[Math.floor(i / 12)] }))
+    .map((p, i) => ({ p, m: ringM[i], r: radii[Math.floor(i / 12)], side: Math.floor((i % 12) / 3) }))
     .filter((c) => c.m != null && c.m < topM - 50);
   const perRing = radii
-    .map((r) => all.filter((c) => c.r === r).sort((a, b) => a.m - b.m)[0])
+    .flatMap((r) =>
+      [0, 1, 2, 3].map((side) => all.filter((c) => c.r === r && c.side === side).sort((a, b) => a.m - b.m)[0])
+    )
     .filter(Boolean);
-  const candidates = [...new Set([...perRing, ...[...all].sort((a, b) => a.m - b.m).slice(0, 8)])];
+  const candidates = [...new Set([...perRing, ...[...all].sort((a, b) => a.m - b.m).slice(0, 4)])];
   const typical = sport === "cycling" ? 6 : sport === "running" ? 10 : 15;
   const routes = [];
   for (const c of candidates) {
@@ -542,9 +551,10 @@ async function measureClimb(q, sport) {
       const j = r.ok ? await r.json() : null;
       const route = j?.routes?.[0];
       const snap = j?.waypoints?.[1]?.distance ?? 1e9;
+      if (process.env.DEBUG_PROFILE) console.error("route", c.r, c.m, r.status, route && Math.round(route.distance), Math.round(snap));
       if (!route || snap > 5000) continue;
       const km = route.distance / 1000;
-      if (km > c.r * 2.5 + 2) continue;
+      if (km > c.r * 3 + 3) continue;
       routes.push({ c, km, snap, path: route.geometry.coordinates.map(([lo, la]) => [la, lo]) });
     } catch {
       /* try the next start */
@@ -557,9 +567,14 @@ async function measureClimb(q, sport) {
   else if (routes.length) {
     const closest = Math.min(...routes.map((r) => r.snap));
     routes.splice(0, routes.length, ...routes.filter((r) => r.snap <= closest + 500));
-    // Finish each path with a straight line over the terrain to the top
-    for (const r of routes) r.path = [...r.path, top];
-    via += `, which stops about ${(closest / 1000).toFixed(1)} km short of the top, then a straight line over the terrain for the rest`;
+  }
+  // Where the mapped path ends short of the top (or doesn't connect to it), finish with a straight line
+  for (const r of routes) {
+    r.via = via;
+    if (r.snap > 150) {
+      r.path = [...r.path, top];
+      r.via = `${via}, then a straight line over the terrain for the last ${(r.snap / 1000).toFixed(1)} km, where the mapped paths don't reach the top`;
+    }
   }
   const straightLine = () => {
     // Biggest climb that is no more than twice the sport's usual gradient
@@ -568,7 +583,7 @@ async function measureClimb(q, sport) {
       scored.filter((x) => x.g <= typical * 2).sort((a, b) => a.c.m - b.c.m)[0] ??
       scored.sort((a, b) => a.g - b.g)[0]
     )?.c;
-    return line ? [{ c: line, km: line.r, path: [line.p, top] }] : [];
+    return line ? [{ c: line, km: line.r, path: [line.p, top], via: STRAIGHT }] : [];
   };
   const STRAIGHT = "a straight line over the terrain, because no mapped path reaches the top";
   if (!routes.length) {
@@ -578,7 +593,8 @@ async function measureClimb(q, sport) {
   }
 
   async function measure(list) {
-    let pick = null;
+    const picks = [];
+    if (process.env.DEBUG_PROFILE) console.error(list.map((r) => [r.km, r.c.m, r.c.r, r.path[0]]));
     for (const r of list) {
       const n = Math.min(200, Math.max(30, Math.round(r.km / 0.1)));
       const { pts, total } = resample(r.path, n);
@@ -602,18 +618,28 @@ async function measureClimb(q, sport) {
       // Favour the direct route people actually use: big climb, at a gradient typical for the sport
       const grade = (gain / (dist * 1000)) * 100;
       const score = gain * Math.min(1, grade / typical);
-      if (!pick || score > pick.score)
-        pick = { score, gain, dist, E: E.slice(lo, hi + 1), pts: pts.slice(lo, hi + 1), step };
+      picks.push({ score, gain, dist, E: E.slice(lo, hi + 1), pts: pts.slice(lo, hi + 1), step, via: r.via || via });
     }
-    return pick;
+    picks.sort((a, b) => b.score - a.score);
+    // Drop near-duplicates (same start, or the same climb reached a slightly different way)
+    const distinct = [];
+    for (const p of picks) {
+      const same = distinct.some(
+        (d) =>
+          kmBetween(d.pts[0], p.pts[0]) < 1 ||
+          (Math.abs(d.dist - p.dist) < 0.6 && Math.abs(d.gain - p.gain) < 60)
+      );
+      if (!same) distinct.push(p);
+    }
+    return distinct.length ? distinct : null;
   }
 
-  // Measure the two most direct routes and the two with the lowest starts
-  const shortest = [...routes].sort((a, b) => a.km - b.km).slice(0, 2);
+  // Measure the two most direct routes, the two with the lowest starts, and one more
+  const shortest = [...routes].sort((a, b) => a.km - b.km).slice(0, 4);
   const lowest = [...routes].sort((a, b) => a.c.m - b.c.m).slice(0, 2);
-  let best = await measure([...new Set([...shortest, ...lowest])]);
+  let best = await measure([...new Set([...shortest, ...lowest, ...routes])].slice(0, 8));
   // A path that stops short of the top and far below it is no good: use the straight line instead
-  if (via.includes("short of the top") && !best) {
+  if (!best) {
     const line = straightLine();
     const alt = line.length ? await measure(line) : null;
     if (alt) {
@@ -622,7 +648,53 @@ async function measureClimb(q, sport) {
     }
   }
   if (!best) return { error: "The route found here does not climb enough to profile." };
-  const { E, pts, step, gain, dist } = best;
+  const options = [];
+  for (const pick of best.slice(0, 3)) {
+    let startName = "";
+    try {
+      await new Promise((r) => setTimeout(r, 1100));
+      const [la, lo] = pick.pts[0];
+      const g = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=json&accept-language=en&zoom=17&lat=${la}&lon=${lo}`,
+        { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
+      ).then((r) => r.json());
+      const a = g?.address || {};
+      const suburb = /ward|municipality|district/i.test(a.suburb || "") ? "" : a.suburb;
+      startName = g?.name || a.neighbourhood || a.hamlet || a.village || suburb || a.road || a.town || "";
+    } catch {
+      /* the start just goes unnamed */
+    }
+    options.push({ ...shape(pick), startName });
+  }
+  // How many real Oriane clips name each route's start and the place itself
+  const apiKey = process.env.ORIANE_API_KEY;
+  const placeWords = q.split(/[\s,]+/).slice(0, 2).join(" ").toLowerCase();
+  const placeTag = placeWords.replace(/[^a-z0-9]/g, "");
+  for (const o of options) {
+    if (!apiKey || !o.startName || !SPORT_HASHTAGS[sport]) continue;
+    try {
+      const found = await orianeSearch(
+        apiKey,
+        {
+          caption: { includesExactly: { values: [o.startName], operator: "or" } },
+          hashtags: { includesFuzzy: { values: SPORT_HASHTAGS[sport], operator: "or" } },
+        },
+        "and",
+        30
+      );
+      o.clipCount = found.filter(
+        (c) =>
+          (c.caption || "").toLowerCase().includes(placeWords) ||
+          (c.hashtags || []).some((h) => String(h).toLowerCase().includes(placeTag))
+      ).length;
+    } catch {
+      /* count unknown */
+    }
+  }
+  return { name: place.name, country: place.country, ...options[0], options };
+
+  function shape(pick) {
+  const { E, pts, step, gain, dist } = pick;
   const win = Math.max(1, Math.round(0.5 / step));
   let maxGrade = 0;
   for (let i = 0; i + win < E.length; i++) maxGrade = Math.max(maxGrade, ((E[i + win] - E[i]) / (win * step * 1000)) * 100);
@@ -634,8 +706,6 @@ async function measureClimb(q, sport) {
     return Math.round(v - E[0]);
   });
   return {
-    name: place.name,
-    country: place.country,
     distanceKm: +dist.toFixed(1),
     elevationGainM: Math.round(gain),
     avgGradePct: +((gain / (dist * 1000)) * 100).toFixed(1),
@@ -643,8 +713,9 @@ async function measureClimb(q, sport) {
     summitM: Math.round(E[E.length - 1]),
     start: pts[0].map((x) => +x.toFixed(5)),
     profileMeters,
-    via,
+    via: pick.via,
   };
+  }
 }
 
 app.get("/api/profile", async (req, res) => {
