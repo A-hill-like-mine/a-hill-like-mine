@@ -473,7 +473,7 @@ function StoryPanel({
   );
 }
 
-function PlaceDescription({ query }: { query: string }) {
+function PlaceDescription({ query, bare = false }: { query: string; bare?: boolean }) {
   const [info, setInfo] = useState<{ description: string | null; url?: string | null } | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -491,7 +491,7 @@ function PlaceDescription({ query }: { query: string }) {
   }, [query]);
   if (!info?.description) return null;
   return (
-    <div className="card place-desc">
+    <div className={bare ? "place-desc-bare" : "card place-desc"}>
       <p className="climb-desc">{info.description}</p>
       {info.url && (
         <a className="desc-source" href={info.url} target="_blank" rel="noreferrer">
@@ -602,26 +602,21 @@ function RouteSearch({
   orianeConnected,
   youtubeConnected,
   quickPicks,
+  query,
+  onSearch,
 }: {
   sport: Sport;
   orianeConnected: boolean;
   youtubeConnected: boolean;
   quickPicks?: ReactNode;
+  query: string;
+  onSearch: (q: string) => void;
 }) {
-  const [draft, setDraft] = useState("");
-  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState(query);
+  useEffect(() => {
+    if (!query) setDraft("");
+  }, [query]);
   const sportLabel = SPORTS.find((s) => s.id === sport)?.label.toLowerCase() ?? sport;
-
-  const customTarget: VideoTarget | null = query
-    ? {
-        id: `search-${query.toLowerCase()}`,
-        name: query,
-        orianeQuery: query,
-        orianeHashtag: query.toLowerCase().replace(/[^a-z0-9]/g, ""),
-        orianeCaptions: [query],
-        area: true,
-      }
-    : null;
 
   return (
     <section className="hero-search">
@@ -630,8 +625,8 @@ function RouteSearch({
         className="route-search"
         onSubmit={(e) => {
           e.preventDefault();
-          setQuery(draft.trim());
-          scrollToId("search-results");
+          onSearch(draft.trim());
+          scrollToId("target");
         }}
       >
         <Search size={18} className="route-search-icon" aria-hidden="true" />
@@ -649,7 +644,7 @@ function RouteSearch({
             aria-label="Clear search"
             onClick={() => {
               setDraft("");
-              setQuery("");
+              onSearch("");
             }}
           >
             <X size={16} />
@@ -660,18 +655,6 @@ function RouteSearch({
         </button>
       </form>
       {quickPicks}
-      <div id="search-results" className="scroll-target" />
-      {query && <PlaceDescription key={query} query={query} />}
-      {customTarget && (
-        <ClipFeedPanel
-          key={`${customTarget.id}-${sport}`}
-          title={`Real ${sportLabel} footage: ${customTarget.name}`}
-          climb={customTarget}
-          sport={sport}
-          orianeConnected={orianeConnected}
-          youtubeConnected={youtubeConnected}
-        />
-      )}
     </section>
   );
 }
@@ -686,6 +669,17 @@ export function App() {
   );
 
   const [targetId, setTargetId] = useState<string>(TARGET_CLIMBS[0].id);
+  const [query, setQuery] = useState("");
+  const searchTarget: VideoTarget | null = query
+    ? {
+        id: `search-${query.toLowerCase()}`,
+        name: query,
+        orianeQuery: query,
+        orianeHashtag: query.toLowerCase().replace(/[^a-z0-9]/g, ""),
+        orianeCaptions: [query],
+        area: true,
+      }
+    : null;
 
   const target = useMemo(() => {
     return (
@@ -776,6 +770,8 @@ export function App() {
         sport={sport}
         orianeConnected={orianeConnected}
         youtubeConnected={youtubeConnected}
+        query={query}
+        onSearch={setQuery}
         quickPicks={
           <div className="climb-pills">
             <span className="climb-pills-label">Featured</span>
@@ -783,8 +779,9 @@ export function App() {
               <button
                 key={climb.id}
                 type="button"
-                className={`climb-pill ${climb.id === target.id ? "active" : ""}`}
+                className={`climb-pill ${!searchTarget && climb.id === target.id ? "active" : ""}`}
                 onClick={() => {
+                  setQuery("");
                   setTargetId(climb.id);
                   scrollToId("target");
                 }}
@@ -799,6 +796,27 @@ export function App() {
       <LocationBar home={home} onChange={setHome} />
 
       <section className="section scroll-target" id="target">
+        {searchTarget ? (
+          <div className="grid-2">
+            <div className="card target-card">
+              <div className="section-kicker">Your target climb</div>
+              <h3 className="climb-title">{searchTarget.name}</h3>
+              <PlaceDescription key={query} query={query} bare />
+              <p className="search-note">
+                There is no measured hill shape for typed-in routes yet, so UAE matches and training
+                sessions are only shown for the featured climbs.
+              </p>
+            </div>
+            <ClipFeedPanel
+              key={`${searchTarget.id}-${sport}`}
+              title="Real footage"
+              climb={searchTarget}
+              sport={sport}
+              orianeConnected={orianeConnected}
+              youtubeConnected={youtubeConnected}
+            />
+          </div>
+        ) : (
         <div className="grid-2">
           <div className="card target-card">
             <div className="section-kicker">Your target climb</div>
@@ -828,8 +846,11 @@ export function App() {
             orianeConnected={orianeConnected}
           />
         </div>
+      )}
       </section>
 
+      {!searchTarget && (
+        <>
       <section className="section">
         <div className="section-header">
           <div>
@@ -930,6 +951,8 @@ export function App() {
           <SessionRoute plan={sessionPlan} sport={sport} />
         </div>
       </section>
+        </>
+      )}
 
       <footer className="footer">
         <span>A Hill Like Mine · Gather the Feeds Dubai 2026</span>

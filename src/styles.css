@@ -1107,3 +1107,17 @@ body {
   border: 2px solid #fff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
+
+.place-desc-bare {
+  margin-top: 4px;
+}
+
+.search-note {
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
