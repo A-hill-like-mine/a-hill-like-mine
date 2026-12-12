@@ -523,11 +523,15 @@ async function measureClimb(q, sport) {
   const [topM, ...ringM] = await heights([top, ...ring]);
   if (topM == null) return { error: "No height data for this place." };
   const profile = sport === "cycling" ? "bike" : "foot";
-  const candidates = ring
+  // Try starts at every distance (the lowest point on each ring), not just the far-away valleys
+  const all = ring
     .map((p, i) => ({ p, m: ringM[i], r: radii[Math.floor(i / 12)] }))
-    .filter((c) => c.m != null && c.m < topM - 50)
-    .sort((a, b) => a.m - b.m)
-    .slice(0, 8);
+    .filter((c) => c.m != null && c.m < topM - 50);
+  const perRing = radii
+    .map((r) => all.filter((c) => c.r === r).sort((a, b) => a.m - b.m)[0])
+    .filter(Boolean);
+  const candidates = [...new Set([...perRing, ...[...all].sort((a, b) => a.m - b.m).slice(0, 3)])];
+  const typical = sport === "cycling" ? 6 : sport === "running" ? 10 : 15;
   const routes = [];
   for (const c of candidates) {
     try {
@@ -555,42 +559,60 @@ async function measureClimb(q, sport) {
     routes.splice(0, routes.length, ...routes.filter((r) => r.snap <= closest + 500));
     via += `, which stops about ${(closest / 1000).toFixed(1)} km short of the top`;
   }
+  const straightLine = () => {
+    const line = all
+      .map((c) => ({ c, g: ((topM - c.m) / (c.r * 1000)) * 100 }))
+      .sort((a, b) => Math.abs(a.g - typical) - Math.abs(b.g - typical))[0]?.c;
+    return line ? [{ c: line, km: line.r, path: [line.p, top] }] : [];
+  };
+  const STRAIGHT = "a straight line over the terrain, because no mapped path reaches the top";
   if (!routes.length) {
-    // No mapped path reaches the top: fall back to a straight line over the terrain at a realistic gradient
-    const cap = sport === "cycling" ? 0.1 : sport === "running" ? 0.25 : 0.3;
-    const line = ring
-      .map((p, i) => ({ p, m: ringM[i], r: radii[Math.floor(i / 12)] }))
-      .filter((c) => c.m != null && (topM - c.m) / (c.r * 1000) <= cap && topM - c.m > 50)
-      .sort((a, b) => b.m - a.m || 0)
-      .sort((a, b) => topM - b.m - (topM - a.m))[0];
-    if (!line) return { error: "Could not find a way up to this place on the map." };
-    routes.push({ c: line, km: line.r, path: [line.p, top] });
-    via = "a straight line over the terrain, because no mapped path reaches the top";
+    routes.push(...straightLine());
+    via = STRAIGHT;
+    if (!routes.length) return { error: "Could not find a way up to this place on the map." };
   }
-  // Biggest height difference per route first; measure the two best properly
-  routes.sort((a, b) => a.c.m - b.c.m || a.km - b.km);
-  let best = null;
-  for (const r of routes.slice(0, 2)) {
-    const n = Math.min(200, Math.max(30, Math.round(r.km / 0.1)));
-    const { pts, total } = resample(r.path, n);
-    const raw = await heights(pts);
-    if (raw.some((x) => x == null)) continue;
-    const E = raw.map((_, i) => {
-      const w = raw.slice(Math.max(0, i - 2), i + 3);
-      return w.reduce((s, x) => s + x, 0) / w.length;
-    });
-    const hi = E.indexOf(Math.max(...E));
-    // The final climb to the top: walk back from the top and stop at the first real dip (over 60 m)
-    let lo = hi;
-    for (let i = hi; i >= 0; i--) {
-      if (E[i] < E[lo]) lo = i;
-      if (E[i] > E[lo] + 60) break;
+
+  async function measure(list) {
+    let pick = null;
+    for (const r of list) {
+      const n = Math.min(200, Math.max(30, Math.round(r.km / 0.1)));
+      const { pts, total } = resample(r.path, n);
+      const raw = await heights(pts);
+      if (raw.some((x) => x == null)) continue;
+      const E = raw.map((_, i) => {
+        const w = raw.slice(Math.max(0, i - 2), i + 3);
+        return w.reduce((s, x) => s + x, 0) / w.length;
+      });
+      const hi = E.indexOf(Math.max(...E));
+      // The final climb to the top: walk back from the top and stop at the first real dip (over 60 m)
+      let lo = hi;
+      for (let i = hi; i >= 0; i--) {
+        if (E[i] < E[lo]) lo = i;
+        if (E[i] > E[lo] + 60) break;
+      }
+      const step = total / (n - 1);
+      const gain = E[hi] - E[lo];
+      const dist = (hi - lo) * step;
+      if (dist < 0.3 || gain < 40) continue;
+      // Favour the direct route people actually use: big climb, at a gradient typical for the sport
+      const grade = (gain / (dist * 1000)) * 100;
+      const score = gain * Math.min(1, grade / typical);
+      if (!pick || score > pick.score)
+        pick = { score, gain, dist, E: E.slice(lo, hi + 1), pts: pts.slice(lo, hi + 1), step };
     }
-    const step = total / (n - 1);
-    const gain = E[hi] - E[lo];
-    const dist = (hi - lo) * step;
-    if (dist < 0.3 || gain < 40) continue;
-    if (!best || gain > best.gain) best = { gain, dist, E: E.slice(lo, hi + 1), pts: pts.slice(lo, hi + 1), step };
+    return pick;
+  }
+
+  // Shortest routes first (the direct ones), then measure up to four
+  routes.sort((a, b) => a.km - b.km);
+  let best = await measure(routes.slice(0, 4));
+  if (via !== STRAIGHT && (!best || best.E[best.E.length - 1] < topM - 300)) {
+    const line = straightLine();
+    const alt = line.length ? await measure(line) : null;
+    if (alt) {
+      best = alt;
+      via = STRAIGHT;
+    }
   }
   if (!best) return { error: "The route found here does not climb enough to profile." };
   const { E, pts, step, gain, dist } = best;
