@@ -129,11 +129,11 @@ function SessionMap({ plan, pins }: { plan: TrainingSessionPlan; pins: LatLng[] 
       if (!route) return;
       if (!seen.has(block.hill.id)) {
         seen.add(block.hill.id);
-        layers.push(L.polyline(route.path, { color: "#3a4423", weight: 3, opacity: 0.3 }));
+        layers.push(L.polyline(route.path, { color: "#556b2f", weight: 3, opacity: 0.3 }));
       }
       const [from, to] = range(block);
       layers.push(
-        L.polyline(pathBetween(route, from, to), { color: i % 2 ? "#5f7aa8" : "#3a4423", weight: 6, opacity: 0.9 })
+        L.polyline(pathBetween(route, from, to), { color: i % 2 ? "#5f7aa8" : "#556b2f", weight: 6, opacity: 0.9 })
       );
       const prev = plan.blocks[i - 1];
       if (prev && prev.hill.id !== block.hill.id) {

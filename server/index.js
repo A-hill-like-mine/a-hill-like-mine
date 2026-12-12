@@ -725,7 +725,13 @@ async function geocode(text) {
   return place;
 }
 
-app.use(express.static(distDir));
+app.use(
+  express.static(distDir, {
+    setHeaders: (res, file) => {
+      if (file.endsWith(".html") || file.endsWith(".webmanifest")) res.setHeader("Cache-Control", "no-cache");
+    },
+  })
+);
 // ---- Approximate hill profile for any typed climb ----
 // Find the place, look for the lowest routable start around it, route up to it by bike or on foot,
 // then read heights along that route from SRTM satellite data.
@@ -1198,6 +1204,7 @@ app.get("/api/profile", async (req, res) => {
 });
 
 app.get("*", (_req, res) => {
+  res.setHeader("Cache-Control", "no-cache");
   res.sendFile(path.join(distDir, "index.html"));
 });
 
