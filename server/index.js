@@ -530,7 +530,7 @@ async function measureClimb(q, sport) {
   const perRing = radii
     .map((r) => all.filter((c) => c.r === r).sort((a, b) => a.m - b.m)[0])
     .filter(Boolean);
-  const candidates = [...new Set([...perRing, ...[...all].sort((a, b) => a.m - b.m).slice(0, 3)])];
+  const candidates = [...new Set([...perRing, ...[...all].sort((a, b) => a.m - b.m).slice(0, 8)])];
   const typical = sport === "cycling" ? 6 : sport === "running" ? 10 : 15;
   const routes = [];
   for (const c of candidates) {
