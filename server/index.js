@@ -43,9 +43,9 @@ function persisted(name) {
 }
 app.use(express.json());
 
-// Cache Oriane search responses in memory so refreshing the page does not burn credits
-const clipCache = new Map();
-const CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+// Cache Oriane search responses (on disk too) so refreshing or restarting does not burn credits
+const clipCache = persisted("clips");
+const CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
 // Without these, "Stelvio" returns the Alfa Romeo car and news clips
 const SPORT_HASHTAGS = {
@@ -459,9 +459,9 @@ app.get("/api/oriane/clips", async (req, res) => {
             ? orianeSearch(apiKey, { [field]: { includesExactly: { values: apos(attempt), operator: "or" } } }, "and", 25, "full")
             : [];
         const [byPhrase, byOtherApostrophe, byTag, byWords, bySpoken, byOnScreen, byLocation] = await Promise.all([
-          orianeSearch(apiKey, filters, op, 30),
+          orianeSearch(apiKey, filters, op, 20),
           extra.length
-            ? orianeSearch(apiKey, { ...filters, caption: { includesExactly: { values: extra, operator: "or" } } }, op, 30)
+            ? orianeSearch(apiKey, { ...filters, caption: { includesExactly: { values: extra, operator: "or" } } }, op, 12)
             : [],
           sportHashtags
             ? orianeSearch(
@@ -472,11 +472,11 @@ app.get("/api/oriane/clips", async (req, res) => {
                   },
                 },
                 "and",
-                20
+                12
               )
             : [],
           sportHashtags
-            ? orianeSearch(apiKey, { caption: { includesExactly: { values: apos(attempt), operator: "or" } } }, "and", 40)
+            ? orianeSearch(apiKey, { caption: { includesExactly: { values: apos(attempt), operator: "or" } } }, "and", 25)
             : [],
           inField("transcript"),
           inField("onScreenText"),
@@ -534,7 +534,7 @@ app.get("/api/oriane/clips", async (req, res) => {
     let namedElsewhere = 0;
     if (area && sportHashtags && !clips.length && captions.length === 1)
       namedElsewhere = (
-        await orianeSearch(apiKey, { caption: { includesExactly: { values: apos(captions), operator: "or" } } }, "and", 50)
+        await orianeSearch(apiKey, { caption: { includesExactly: { values: apos(captions), operator: "or" } } }, "and", 20)
       ).length;
 
     // Area mode (typed searches): also pull sport-tagged posts geotagged around the place,
@@ -619,7 +619,7 @@ app.get("/api/oriane/tips", async (req, res) => {
     }
     if (place && place.toLowerCase() !== route.toLowerCase())
       searches.push({ about: place, isRoute: false, f: { caption: { includesExactly: { values: apos([place]), operator: "or" } } } });
-    const results = await Promise.all(searches.map((x) => orianeSearch(apiKey, x.f, "and", 50).catch(() => [])));
+    const results = await Promise.all(searches.map((x) => orianeSearch(apiKey, x.f, "and", 25).catch(() => [])));
     for (let si = 0; si < searches.length; si++) {
       const { about: routeAbout, isRoute: routeSearch } = searches[si];
       const found = results[si];
@@ -915,7 +915,7 @@ async function measureClimb(q, sport) {
           hashtags: { includesFuzzy: { values: SPORT_HASHTAGS[sport], operator: "or" } },
         },
         "and",
-        30
+        15
       );
       if (process.env.DEBUG_PROFILE) console.error("clips", name, found.length);
       return found.filter(
