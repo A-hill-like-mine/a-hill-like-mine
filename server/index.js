@@ -19,7 +19,26 @@ const SPORT_HASHTAGS = {
     "cycling", "roadbike", "roadcycling", "bikelife", "cyclinglife", "cyclist",
     "bike", "ciclismo", "radfahren", "velo", "bicicletta", "gravel",
   ],
+  running: [
+    "trailrunning", "trailrun", "trailrunner", "running", "run", "runner",
+    "ultrarunning", "ultramarathon", "skyrunning", "mountainrunning",
+  ],
+  hiking: [
+    "hiking", "hike", "hiker", "trekking", "trek", "mountains", "outdoors",
+    "wandern", "senderismo", "randonnee", "backpacking",
+  ],
 };
+
+const YOUTUBE_SPORT_WORDS = { cycling: "cycling", running: "trail run", hiking: "hike" };
+const youtubeCache = new Map();
+
+function formatIsoDuration(iso) {
+  const m = /PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/.exec(iso || "");
+  if (!m) return "";
+  const [h, min, sec] = [m[1], m[2], m[3]].map((v) => Number(v || 0));
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(min)}:${pad(sec)}` : `${min}:${pad(sec)}`;
+}
 
 function buildSourceUrl(item) {
   const platform = String(item.platform || "").toLowerCase();
@@ -58,7 +77,62 @@ app.get("/api/health", (_req, res) => {
     ok: true,
     app: "a-hill-like-mine",
     orianeConnected: Boolean(process.env.ORIANE_API_KEY),
+    youtubeConnected: Boolean(process.env.YOUTUBE_API_KEY),
   });
+});
+
+app.get("/api/youtube/search", async (req, res) => {
+  const apiKey = process.env.YOUTUBE_API_KEY;
+  if (!apiKey) {
+    return res.status(503).json({ error: "YouTube key is not connected yet.", code: "YOUTUBE_KEY_MISSING" });
+  }
+  const q = String(req.query.q || "").trim();
+  const sport = String(req.query.sport || "").trim().toLowerCase();
+  if (!q) return res.status(400).json({ error: "Provide q query parameter." });
+
+  const searchText = `${q} ${YOUTUBE_SPORT_WORDS[sport] || ""}`.trim();
+  const cacheKey = searchText.toLowerCase();
+  const cached = youtubeCache.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
+    return res.json({ videos: cached.videos, cached: true });
+  }
+
+  try {
+    const searchUrl = new URL("https://www.googleapis.com/youtube/v3/search");
+    searchUrl.search = new URLSearchParams({
+      part: "snippet", type: "video", maxResults: "3", q: searchText, key: apiKey,
+    }).toString();
+    const searchRes = await fetch(searchUrl);
+    if (!searchRes.ok) {
+      return res.status(searchRes.status).json({ error: "YouTube search failed.", detail: (await searchRes.text()).slice(0, 300) });
+    }
+    const ids = ((await searchRes.json()).items || []).map((i) => i.id?.videoId).filter(Boolean);
+    if (!ids.length) {
+      youtubeCache.set(cacheKey, { cachedAt: Date.now(), videos: [] });
+      return res.json({ videos: [], cached: false });
+    }
+
+    const detailUrl = new URL("https://www.googleapis.com/youtube/v3/videos");
+    detailUrl.search = new URLSearchParams({
+      part: "snippet,contentDetails,statistics", id: ids.join(","), key: apiKey,
+    }).toString();
+    const detailRes = await fetch(detailUrl);
+    if (!detailRes.ok) {
+      return res.status(detailRes.status).json({ error: "YouTube details failed.", detail: (await detailRes.text()).slice(0, 300) });
+    }
+    const videos = ((await detailRes.json()).items || []).map((v) => ({
+      videoId: v.id,
+      title: v.snippet?.title || "",
+      channel: v.snippet?.channelTitle || "",
+      length: formatIsoDuration(v.contentDetails?.duration),
+      viewsCount: v.statistics?.viewCount ? Number(v.statistics.viewCount) : null,
+      publishedAt: v.snippet?.publishedAt || null,
+    }));
+    youtubeCache.set(cacheKey, { cachedAt: Date.now(), videos });
+    return res.json({ videos, cached: false });
+  } catch (err) {
+    return res.status(502).json({ error: "Failed to reach YouTube.", detail: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.get("/api/oriane/clips", async (req, res) => {

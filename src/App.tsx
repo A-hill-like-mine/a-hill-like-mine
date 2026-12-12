@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bike, Clock, ExternalLink, Eye, Footprints, Mountain, Play, Video } from "lucide-react";
+import { Bike, Clock, ExternalLink, Eye, Footprints, Mountain, Play, Search, Video, X } from "lucide-react";
 import {
   buildCombinedSession,
   ClimbProfile,
@@ -8,12 +8,21 @@ import {
   TARGET_CLIMBS,
 } from "./data/climbs";
 import { ElevationChart } from "./components/ElevationChart";
-import { getFullClimbVideos } from "./data/youtube";
+import { getFullClimbVideos, YouTubeVideo } from "./data/youtube";
 
 interface HealthResponse {
   ok: boolean;
   orianeConnected: boolean;
+  youtubeConnected?: boolean;
 }
+
+type VideoTarget = Pick<ClimbProfile, "id" | "name" | "orianeQuery" | "orianeHashtag" | "orianeCaptions">;
+
+const YOUTUBE_SPORT_WORDS: Record<Sport, string> = {
+  cycling: "cycling",
+  running: "trail run",
+  hiking: "hike",
+};
 
 interface OrianeClip {
   id: string;
@@ -62,14 +71,17 @@ function ClipFeedPanel({
   climb,
   sport,
   orianeConnected,
+  youtubeConnected = false,
+  liveYouTube = false,
 }: {
   title: string;
-  climb: ClimbProfile;
+  climb: VideoTarget;
   sport: Sport;
   orianeConnected: boolean;
+  youtubeConnected?: boolean;
+  liveYouTube?: boolean;
 }) {
   const [clips, setClips] = useState<OrianeClip[]>([]);
-  const youtubeVideos = getFullClimbVideos(climb.id, sport);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -191,49 +203,203 @@ function ClipFeedPanel({
         </div>
       )}
 
-      {youtubeVideos.length > 0 && (
-        <div className="yt-section">
-          <h4 className="yt-title">
-            <Play size={15} />
-            Watch the full climb on YouTube
-          </h4>
-          <div className="clip-list">
-            {youtubeVideos.map((video) => (
-              <a
-                key={video.videoId}
-                className="clip-card yt-card"
-                href={`https://www.youtube.com/watch?v=${video.videoId}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <img
-                  className="clip-thumb yt-thumb"
-                  src={`https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`}
-                  alt={video.title}
-                  loading="lazy"
-                />
-                <div className="clip-body">
-                  <div className="clip-meta-top">
-                    <span className="platform-tag">YouTube</span>
-                    <span className="clip-creator">{video.channel}</span>
-                  </div>
-                  <p className="clip-caption">{video.title}</p>
-                  <div className="clip-meta-bottom">
+      <YouTubeSection
+        climb={climb}
+        sport={sport}
+        live={liveYouTube}
+        youtubeConnected={youtubeConnected}
+      />
+    </div>
+  );
+}
+
+function YouTubeSection({
+  climb,
+  sport,
+  live,
+  youtubeConnected,
+}: {
+  climb: VideoTarget;
+  sport: Sport;
+  live: boolean;
+  youtubeConnected: boolean;
+}) {
+  const [liveVideos, setLiveVideos] = useState<YouTubeVideo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const curated = live ? [] : getFullClimbVideos(climb.id, sport);
+  const searchText = `${climb.orianeQuery} ${YOUTUBE_SPORT_WORDS[sport]}`;
+
+  useEffect(() => {
+    if (!live || !youtubeConnected) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    const params = new URLSearchParams({ q: climb.orianeQuery, sport });
+    fetch(`/api/youtube/search?${params.toString()}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Could not load YouTube videos");
+        return data.videos as YouTubeVideo[];
+      })
+      .then((items) => {
+        if (!cancelled) setLiveVideos(items);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load YouTube videos");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [live, youtubeConnected, climb.orianeQuery, sport]);
+
+  const videos = live ? liveVideos : curated;
+  const youtubeSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchText)}`;
+
+  if (!live && videos.length === 0) return null;
+
+  return (
+    <div className="yt-section">
+      <h4 className="yt-title">
+        <Play size={15} />
+        Watch the full climb on YouTube
+      </h4>
+      {live && !youtubeConnected ? (
+        <a className="yt-search-link" href={youtubeSearchUrl} target="_blank" rel="noreferrer">
+          See &ldquo;{searchText}&rdquo; results on YouTube <ExternalLink size={13} />
+        </a>
+      ) : loading ? (
+        <p className="muted">Searching YouTube for {climb.name}...</p>
+      ) : error ? (
+        <p className="muted">{error}</p>
+      ) : videos.length === 0 ? (
+        <p className="muted">No YouTube videos found for &ldquo;{searchText}&rdquo;.</p>
+      ) : (
+        <div className="clip-list">
+          {videos.map((video) => (
+            <a
+              key={video.videoId}
+              className="clip-card yt-card"
+              href={`https://www.youtube.com/watch?v=${video.videoId}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <img
+                className="clip-thumb yt-thumb"
+                src={`https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`}
+                alt={video.title}
+                loading="lazy"
+              />
+              <div className="clip-body">
+                <div className="clip-meta-top">
+                  <span className="platform-tag">YouTube</span>
+                  <span className="clip-creator">{video.channel}</span>
+                </div>
+                <p className="clip-caption">{video.title}</p>
+                <div className="clip-meta-bottom">
+                  {video.length && (
                     <span className="clip-stat">
                       <Clock size={13} />
                       {video.length}
                     </span>
-                    <span className="clip-open">
-                      Watch <ExternalLink size={12} />
+                  )}
+                  {video.viewsCount != null && (
+                    <span className="clip-stat">
+                      <Eye size={13} />
+                      {formatViews(video.viewsCount)}
                     </span>
-                  </div>
+                  )}
+                  {video.publishedAt && <span>{formatDate(video.publishedAt)}</span>}
+                  <span className="clip-open">
+                    Watch <ExternalLink size={12} />
+                  </span>
                 </div>
-              </a>
-            ))}
-          </div>
+              </div>
+            </a>
+          ))}
         </div>
       )}
     </div>
+  );
+}
+
+function RouteSearch({
+  sport,
+  orianeConnected,
+  youtubeConnected,
+}: {
+  sport: Sport;
+  orianeConnected: boolean;
+  youtubeConnected: boolean;
+}) {
+  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const sportLabel = SPORTS.find((s) => s.id === sport)?.label.toLowerCase() ?? sport;
+
+  const customTarget: VideoTarget | null = query
+    ? {
+        id: `search-${query.toLowerCase()}`,
+        name: query,
+        orianeQuery: query,
+        orianeHashtag: query.toLowerCase().replace(/[^a-z0-9]/g, ""),
+        orianeCaptions: [query],
+      }
+    : null;
+
+  return (
+    <section className="section">
+      <div className="section-header">
+        <div>
+          <div className="section-kicker">Search · Your own route</div>
+          <h2 className="section-title">Find any {sportLabel} climb</h2>
+        </div>
+      </div>
+      <form
+        className="route-search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setQuery(draft.trim());
+        }}
+      >
+        <Search size={18} className="route-search-icon" aria-hidden="true" />
+        <input
+          type="search"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="Type a climb or trail, e.g. Col du Galibier"
+          aria-label="Search for a climb or trail"
+        />
+        {query && (
+          <button
+            type="button"
+            className="route-search-clear"
+            aria-label="Clear search"
+            onClick={() => {
+              setDraft("");
+              setQuery("");
+            }}
+          >
+            <X size={16} />
+          </button>
+        )}
+        <button type="submit" className="route-search-btn" disabled={!draft.trim()}>
+          Find videos
+        </button>
+      </form>
+      {customTarget && (
+        <ClipFeedPanel
+          key={`${customTarget.id}-${sport}`}
+          title={`Real ${sportLabel} footage: ${customTarget.name}`}
+          climb={customTarget}
+          sport={sport}
+          orianeConnected={orianeConnected}
+          youtubeConnected={youtubeConnected}
+        />
+      )}
+    </section>
   );
 }
 
@@ -277,6 +443,7 @@ export function App() {
   }, []);
 
   const orianeConnected = Boolean(health?.orianeConnected);
+  const youtubeConnected = Boolean(health?.youtubeConnected);
 
   return (
     <div className="page">
@@ -320,6 +487,12 @@ export function App() {
         </div>
         <span className="muted">Gather the Feeds · Dubai 2026</span>
       </div>
+
+      <RouteSearch
+        sport={sport}
+        orianeConnected={orianeConnected}
+        youtubeConnected={youtubeConnected}
+      />
 
       <section className="section">
         <div className="section-header">

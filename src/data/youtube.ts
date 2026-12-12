@@ -5,6 +5,8 @@ export interface YouTubeVideo {
   title: string;
   channel: string;
   length: string;
+  viewsCount?: number | null;
+  publishedAt?: string | null;
 }
 
 /** Hand-picked real YouTube videos per climb; checked against YouTube on 12 Dec 2026 */
