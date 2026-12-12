@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bike, Clock, ExternalLink, Eye, Footprints, LocateFixed, MapPin, Mountain, Play, Search, Video, X } from "lucide-react";
+import { Bike, Clock, ExternalLink, Eye, Footprints, LocateFixed, MapPin, Mountain, Play, Search, Smartphone, Video, X } from "lucide-react";
 import {
   buildSessionOptions,
   ClimbProfile,
@@ -598,6 +598,81 @@ function LocationBar({
   );
 }
 
+type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
+
+// "Add to Home Screen": one tap where the browser allows it, otherwise the steps to do it by hand
+function InstallButton() {
+  const [prompt, setPrompt] = useState<InstallPrompt | null>(null);
+  const [help, setHelp] = useState(false);
+  const [installed, setInstalled] = useState(
+    () =>
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const phone = ios || /android|mobile/i.test(navigator.userAgent);
+
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setPrompt(e as InstallPrompt);
+    };
+    const onInstalled = () => setInstalled(true);
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  if (installed || (!prompt && !phone)) return null;
+
+  const onClick = async () => {
+    if (prompt) {
+      await prompt.prompt();
+      const { outcome } = await prompt.userChoice;
+      if (outcome === "accepted") setInstalled(true);
+      setPrompt(null);
+    } else setHelp((v) => !v);
+  };
+
+  return (
+    <div className="install">
+      <button type="button" className="install-btn" onClick={onClick}>
+        <Smartphone size={15} /> Add to Home Screen
+      </button>
+      {help && (
+        <div className="install-help" role="dialog" aria-label="How to add to your home screen">
+          {ios ? (
+            <ol>
+              <li>
+                Tap the <strong>Share</strong> button (square with an arrow) in Safari.
+              </li>
+              <li>
+                Scroll down and tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.
+              </li>
+            </ol>
+          ) : (
+            <ol>
+              <li>
+                Tap the browser menu (<strong>⋮</strong>).
+              </li>
+              <li>
+                Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.
+              </li>
+            </ol>
+          )}
+          <p>It then opens full-screen from its own icon, like any other app.</p>
+          <button type="button" className="link-btn" onClick={() => setHelp(false)}>
+            Close
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function scrollToId(id: string) {
   requestAnimationFrame(() =>
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })
@@ -881,6 +956,8 @@ export function App() {
           </div>
         </div>
 
+        <div className="topbar-actions">
+        <InstallButton />
         <nav className="sport-switch" aria-label="Sport mode">
           {SPORTS.map((item) => (
             <button
@@ -896,6 +973,7 @@ export function App() {
             </button>
           ))}
         </nav>
+        </div>
       </header>
 
       <RouteSearch
