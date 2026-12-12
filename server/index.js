@@ -13,6 +13,14 @@ app.use(express.json());
 const clipCache = new Map();
 const CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
 
+// Without these, "Stelvio" returns the Alfa Romeo car and news clips
+const SPORT_HASHTAGS = {
+  cycling: [
+    "cycling", "roadbike", "roadcycling", "bikelife", "cyclinglife", "cyclist",
+    "bike", "ciclismo", "radfahren", "velo", "bicicletta", "gravel",
+  ],
+};
+
 function buildSourceUrl(item) {
   const platform = String(item.platform || "").toLowerCase();
   const id = item.platformId || "";
@@ -63,6 +71,9 @@ app.get("/api/oriane/clips", async (req, res) => {
   }
 
   const q = String(req.query.q || "").trim();
+  const sport = String(req.query.sport || "").trim().toLowerCase();
+  const captions = q.split("|").map((v) => v.trim()).filter(Boolean);
+  const sportHashtags = SPORT_HASHTAGS[sport];
   const hashtag = String(req.query.hashtag || "").trim();
   const limit = Math.min(8, Math.max(1, Number(req.query.limit || 4)));
 
@@ -70,19 +81,24 @@ app.get("/api/oriane/clips", async (req, res) => {
     return res.status(400).json({ error: "Provide q or hashtag query parameter." });
   }
 
-  const cacheKey = `${q.toLowerCase()}|${hashtag.toLowerCase()}|${limit}`;
+  const cacheKey = `${sport}|${q.toLowerCase()}|${hashtag.toLowerCase()}|${limit}`;
   const cached = clipCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
     return res.json({ clips: cached.clips, cached: true });
   }
 
   const filters = {};
-  if (q) {
+  if (captions.length) {
     filters.caption = {
-      includesExactly: { values: [q], operator: "or" },
+      includesExactly: { values: captions, operator: "or" },
     };
   }
-  if (hashtag) {
+  // Sport mode: the place must be named in the caption AND the post tagged with the sport
+  if (sportHashtags && captions.length) {
+    filters.hashtags = {
+      includesFuzzy: { values: sportHashtags, operator: "or" },
+    };
+  } else if (hashtag) {
     filters.hashtags = {
       includesFuzzy: { values: [hashtag], operator: "or" },
     };
@@ -98,7 +114,7 @@ app.get("/api/oriane/clips", async (req, res) => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          operator: "or",
+          operator: sportHashtags && captions.length ? "and" : "or",
           filters,
         }),
       }

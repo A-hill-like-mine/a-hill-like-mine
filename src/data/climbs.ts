@@ -13,11 +13,32 @@ export interface ClimbProfile {
   surface: string;
   orianeQuery: string;
   orianeHashtag: string;
+  /** Exact caption phrases to search instead of orianeQuery */
+  orianeCaptions?: string[];
+  summitM?: number;
   /** Real elevation samples (meters above start) spaced evenly along the climb */
   profileMeters: number[];
 }
 
 export const TARGET_CLIMBS: ClimbProfile[] = [
+  {
+    id: "stelvio-prato",
+    name: "Stelvio Pass (Prato)",
+    location: "South Tyrol, Italian Alps",
+    country: "Italy",
+    sports: ["cycling"],
+    distanceKm: 25.2,
+    elevationGainM: 1853,
+    avgGradePct: 7.3,
+    maxGradePct: 11.5,
+    surface: "Tarmac · 48 numbered hairpins",
+    orianeQuery: "Stelvio Pass",
+    orianeHashtag: "stelviopass",
+    orianeCaptions: ["Stelvio Pass", "Passo dello Stelvio", "Passo Stelvio", "Stilfserjoch"],
+    summitM: 2759,
+    // Sampled every ~1 km from EU-DEM along the SS38 road from Prato allo Stelvio
+    profileMeters: [0, 15, 67, 135, 193, 240, 317, 380, 439, 535, 580, 650, 735, 829, 908, 1004, 1078, 1182, 1266, 1352, 1428, 1525, 1603, 1689, 1779, 1853],
+  },
   {
     id: "alpe-dhuez",
     name: "Alpe d'Huez",

@@ -59,10 +59,12 @@ function formatPlatform(p: string): string {
 function ClipFeedPanel({
   title,
   climb,
+  sport,
   orianeConnected,
 }: {
   title: string;
   climb: ClimbProfile;
+  sport: Sport;
   orianeConnected: boolean;
 }) {
   const [clips, setClips] = useState<OrianeClip[]>([]);
@@ -76,8 +78,9 @@ function ClipFeedPanel({
     setError(null);
 
     const params = new URLSearchParams({
-      q: climb.orianeQuery,
+      q: (climb.orianeCaptions ?? [climb.orianeQuery]).join("|"),
       hashtag: climb.orianeHashtag,
+      sport,
       limit: "3",
     });
 
@@ -100,7 +103,7 @@ function ClipFeedPanel({
     return () => {
       cancelled = true;
     };
-  }, [climb.id, climb.orianeQuery, climb.orianeHashtag, orianeConnected]);
+  }, [climb.id, climb.orianeQuery, climb.orianeHashtag, sport, orianeConnected]);
 
   return (
     <div className="card oriane-slot">
@@ -326,6 +329,7 @@ export function App() {
           <ClipFeedPanel
             title="Real race & trail footage"
             climb={target}
+            sport={sport}
             orianeConnected={orianeConnected}
           />
         </div>
@@ -370,6 +374,7 @@ export function App() {
             <ClipFeedPanel
               title="Real local training clips"
               climb={selectedLocal}
+              sport={sport}
               orianeConnected={orianeConnected}
             />
           )}
@@ -393,6 +398,12 @@ export function App() {
             Built automatically from available UAE climbs to mirror the steepness and total climb
             of <strong>{target.name}</strong>.
           </p>
+          {target.summitM && target.summitM > 2000 && (
+            <p className="muted">
+              {target.name} tops out at {target.summitM.toLocaleString("en-GB")} m. UAE climbs top
+              out below 2,000 m, so these sessions train the climbing, not the thin air.
+            </p>
+          )}
 
           <div className="session-blocks">
             {sessionPlan.blocks.map((block) => (
