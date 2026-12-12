@@ -469,22 +469,6 @@ function StoryPanel({
           </div>
         </div>
       )}
-      <div className="story-row">
-        <div className="story-head">
-          <span className="story-label">Combined session</span>
-          <span className="story-value">
-            {plan.coveragePct}% of {targetName}&rsquo;s climbing
-          </span>
-        </div>
-        <SessionBar plan={plan} />
-        <p className="story-note">
-          {plan.blocks.length} section{plan.blocks.length === 1 ? "" : "s"} matched to {targetName}&rsquo;s
-          gradients
-          {plan.gradeGapPct !== undefined ? ` (within ${Math.max(0.1, plan.gradeGapPct)}% on average)` : ""}
-          {plan.mode === "continuous" ? ", one continuous route." : ", driving between climbs."} Scroll down
-          for the step-by-step plan and map.
-        </p>
-      </div>
     </div>
   );
 }
@@ -681,14 +665,14 @@ interface WatchTip {
   clip: OrianeClip;
 }
 
-function WatchOut({ route, place, sport }: { route: string; place: string; sport: Sport }) {
+function WatchOut({ route, place, sport, others }: { route: string; place: string; sport: Sport; others: string }) {
   const [tips, setTips] = useState<WatchTip[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
     setTips(null);
     setError("");
-    fetch(`/api/oriane/tips?${new URLSearchParams({ route, place, sport })}`)
+    fetch(`/api/oriane/tips?${new URLSearchParams({ route, place, sport, others })}`)
       .then(async (res) => {
         const data = await res.json();
         if (cancelled) return;
@@ -699,7 +683,7 @@ function WatchOut({ route, place, sport }: { route: string; place: string; sport
     return () => {
       cancelled = true;
     };
-  }, [route, place, sport]);
+  }, [route, place, sport, others]);
   if (error) return <p className="search-note">{error}</p>;
   if (!tips) return <p className="search-note">Reading what people say about {route || place} on Oriane…</p>;
   if (!tips.length)
@@ -718,7 +702,7 @@ function WatchOut({ route, place, sport }: { route: string; place: string; sport
           <li key={i}>
             <q>{t.text}</q>
             <a href={t.clip.sourceUrl} target="_blank" rel="noreferrer">
-              {t.clip.platform.charAt(0).toUpperCase() + t.clip.platform.slice(1)} · @{t.clip.creatorHandle} ·{" "}
+              {formatPlatform(t.clip.platform)} · @{t.clip.creatorHandle} ·{" "}
               {formatDate(t.clip.publishedAt)} · {formatViews(t.clip.viewsCount)} · about {t.about}
             </a>
           </li>
@@ -988,7 +972,12 @@ export function App() {
                     </button>
                   </div>
                   {targetTab === "watch" ? (
-                    <WatchOut route={chosenRoute?.routeName ?? ""} place={query} sport={sport} />
+                    <WatchOut
+                      route={chosenRoute?.routeName ?? ""}
+                      place={query}
+                      sport={sport}
+                      others={routeOptions.map((o) => o.routeName ?? "").filter(Boolean).join("|")}
+                    />
                   ) : (
                     <>
                       <p className="stat-line">
@@ -1054,74 +1043,19 @@ export function App() {
 
       {(!searchTarget || searchProfile) && (
         <>
-      <section className="section">
+      <section className="section" id="session">
         <div className="section-header">
           <div>
-            <div className="section-kicker">Local lookalikes · UAE</div>
-            <h2 className="section-title">Compare real hills near home</h2>
-          </div>
-          <span className="muted">Tap a hill to compare its shape and see its clips</span>
-        </div>
-
-        <div className="grid-2">
-          <div className="local-stack">
-            {localMatches.map(({ hill, score, summary, fromHomeKm }) => (
-              <button
-                key={hill.id}
-                type="button"
-                className={`local-card ${selectedLocal?.id === hill.id ? "selected" : ""}`}
-                onClick={() => setSelectedLocalId(hill.id)}
-              >
-                <div className="local-card-top">
-                  <div>
-                    <h3>{hill.name}</h3>
-                    <p className="muted">
-                      {hill.location} · {hill.surface}
-                    </p>
-                    {fromHomeKm !== undefined && (
-                      <p className="from-home">
-                        <MapPin size={13} /> {fromHomeKm} km from you
-                      </p>
-                    )}
-                  </div>
-                  <span className="match-badge">{score}% match</span>
-                </div>
-                <div className="muted">
-                  {hill.distanceKm} km · +{hill.elevationGainM} m · {hill.avgGradePct}% avg (max{" "}
-                  {hill.maxGradePct}%) · {summary}
-                </div>
-              </button>
-            ))}
-          </div>
-
-          {selectedLocal && (
-            <ClipFeedPanel
-              title="Real local training clips"
-              climb={selectedLocal}
-              sport={sport}
-              orianeConnected={orianeConnected}
-            />
-          )}
-        </div>
-      </section>
-
-      <section className="section">
-        <div className="section-header">
-          <div>
-            <div className="section-kicker">Combined session</div>
-            <h2 className="section-title">No single hill matches? Combine what is nearby</h2>
+            <div className="section-kicker">Your UAE training session</div>
+            <h2 className="section-title">Train for {target.name} near home</h2>
           </div>
           <span className="muted">
-            {sessionPlan.coveragePct}% of {target.name} elevation gain (+{sessionPlan.totalElevationM}{" "}
-            m over {sessionPlan.totalDistanceKm} km)
+            {sessionPlan.coveragePct}% of the climbing · +{sessionPlan.totalElevationM.toLocaleString("en-GB")} m over{" "}
+            {sessionPlan.totalDistanceKm} km
           </span>
         </div>
 
         <div className="card">
-          <p className="muted">
-            Built automatically from available UAE climbs to mirror the steepness and total climb
-            of <strong>{target.name}</strong>.
-          </p>
           {target.summitM && target.summitM > 2000 && (
             <p className="muted">
               {target.name} tops out at {target.summitM.toLocaleString("en-GB")} m. UAE climbs top
@@ -1176,6 +1110,57 @@ export function App() {
           <SessionRoute plan={sessionPlan} sport={sport} />
         </div>
       </section>
+      <section className="section">
+        <div className="section-header">
+          <div>
+            <div className="section-kicker">Local lookalikes · UAE</div>
+            <h2 className="section-title">Compare real hills near home</h2>
+          </div>
+          <span className="muted">Tap a hill to compare its shape and see its clips</span>
+        </div>
+
+        <div className="grid-2">
+          <div className="local-stack">
+            {localMatches.map(({ hill, score, summary, fromHomeKm }) => (
+              <button
+                key={hill.id}
+                type="button"
+                className={`local-card ${selectedLocal?.id === hill.id ? "selected" : ""}`}
+                onClick={() => setSelectedLocalId(hill.id)}
+              >
+                <div className="local-card-top">
+                  <div>
+                    <h3>{hill.name}</h3>
+                    <p className="muted">
+                      {hill.location} · {hill.surface}
+                    </p>
+                    {fromHomeKm !== undefined && (
+                      <p className="from-home">
+                        <MapPin size={13} /> {fromHomeKm} km from you
+                      </p>
+                    )}
+                  </div>
+                  <span className="match-badge">{score}% match</span>
+                </div>
+                <div className="muted">
+                  {hill.distanceKm} km · +{hill.elevationGainM} m · {hill.avgGradePct}% avg (max{" "}
+                  {hill.maxGradePct}%) · {summary}
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {selectedLocal && (
+            <ClipFeedPanel
+              title="Real local training clips"
+              climb={selectedLocal}
+              sport={sport}
+              orianeConnected={orianeConnected}
+            />
+          )}
+        </div>
+      </section>
+
         </>
       )}
 

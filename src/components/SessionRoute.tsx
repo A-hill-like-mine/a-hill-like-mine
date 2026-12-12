@@ -193,7 +193,6 @@ export function SessionRoute({ plan, sport }: { plan: TrainingSessionPlan; sport
   const hasMap = plan.blocks.some((b) => HILL_ROUTES[b.hill.id]);
   return (
     <>
-      <GradientMatch plan={plan} />
       <div className="session-route">
         <div className="session-steps">
           <h3 className="steps-title">How to do it</h3>
@@ -224,6 +223,7 @@ export function SessionRoute({ plan, sport }: { plan: TrainingSessionPlan; sport
         </div>
         {hasMap && <SessionMap plan={plan} pins={pins} />}
       </div>
+      <GradientMatch plan={plan} />
     </>
   );
 }
