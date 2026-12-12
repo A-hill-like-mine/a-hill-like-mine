@@ -603,9 +603,10 @@ async function measureClimb(q, sport) {
     return pick;
   }
 
-  // Shortest routes first (the direct ones), then measure up to four
-  routes.sort((a, b) => a.km - b.km);
-  let best = await measure(routes.slice(0, 4));
+  // Measure the two most direct routes and the two with the lowest starts
+  const shortest = [...routes].sort((a, b) => a.km - b.km).slice(0, 2);
+  const lowest = [...routes].sort((a, b) => a.c.m - b.c.m).slice(0, 2);
+  let best = await measure([...new Set([...shortest, ...lowest])]);
   if (via !== STRAIGHT && (!best || best.E[best.E.length - 1] < topM - 300)) {
     const line = straightLine();
     const alt = line.length ? await measure(line) : null;
