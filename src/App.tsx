@@ -93,6 +93,7 @@ function ClipFeedPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [matchedQuery, setMatchedQuery] = useState<string | null>(null);
+  const [namedElsewhere, setNamedElsewhere] = useState(0);
   const [placeName, setPlaceName] = useState<string | null>(null);
   const [withNearby, setWithNearby] = useState(false);
   const [visible, setVisible] = useState(climb.area ? 4 : 99);
@@ -107,6 +108,7 @@ function ClipFeedPanel({
   useEffect(() => {
     setClips([]);
     setMatchedQuery(null);
+    setNamedElsewhere(0);
     setPlaceName(null);
     setBrokenThumbs(new Set());
     setVisible(climb.area ? 4 : 99);
@@ -130,6 +132,7 @@ function ClipFeedPanel({
         if (!res.ok) throw new Error(data.error || "Could not load clips");
         if (!cancelled) {
           setMatchedQuery(data.matchedQuery ?? null);
+          setNamedElsewhere(data.namedElsewhere ?? 0);
           setPlaceName(data.place?.name ?? null);
         }
         return data.clips as OrianeClip[];
@@ -202,8 +205,12 @@ function ClipFeedPanel({
       ) : clips.length === 0 ? (
         <div className="empty-feed">
           <p className="muted">
-            No public {sport === "cycling" ? "cycling" : sport === "running" ? "running" : "hiking"} clips
-            on Oriane mention &ldquo;{climb.orianeQuery}&rdquo; yet. Try a shorter name, or another sport.
+            {namedElsewhere > 0
+              ? `Oriane has ${namedElsewhere} post${namedElsewhere === 1 ? "" : "s"} naming ${climb.orianeQuery}, but none about ${sport === "cycling" ? "riding" : sport === "running" ? "running" : "hiking"} it.`
+              : `No public ${sport === "cycling" ? "cycling" : sport === "running" ? "running" : "hiking"} clips on Oriane mention “${climb.orianeQuery}” yet.`}{" "}
+            {placeName
+              ? `Try “Also show other ${sport === "cycling" ? "rides" : sport === "running" ? "runs" : "hikes"} nearby” above, or another sport.`
+              : "Try a shorter name, or another sport."}
           </p>
         </div>
       ) : (

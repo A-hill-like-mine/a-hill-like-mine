@@ -144,8 +144,12 @@ function isListicle(caption) {
 // News and driving posts are about the place, but not about going up it
 const OFF_TOPIC = /\b(wild ?fires?|on fire|blaze|bushfire|scenic (route|drive)|road trip|drive along)\b/i;
 
+// Captions use straight and curly apostrophes ("Sir Lowry's" / "Sir Lowry’s"): search both
+const apos = (vals) => [...new Set(vals.flatMap((v) => [v, v.replace(/'/g, "’"), v.replace(/’/g, "'")]))];
+
 function aboutPlace(clip, phrase, sport) {
-  const caption = clip.caption || "";
+  const caption = (clip.caption || "").replace(/’/g, "'");
+  phrase = phrase.replace(/’/g, "'");
   if (isListicle(caption)) return false;
   const tag = phrase.toLowerCase().replace(/[^a-z0-9]/g, "");
   const tagged = (clip.hashtags || []).some((h) => nearlyEqual(String(h).toLowerCase().replace(/[^a-z0-9]/g, ""), tag));
@@ -357,7 +361,7 @@ app.get("/api/oriane/clips", async (req, res) => {
       const filters = {};
       if (attempt.length) {
         filters.caption = {
-          includesExactly: { values: attempt, operator: "or" },
+          includesExactly: { values: apos(attempt), operator: "or" },
         };
       }
       // Sport mode: the place must be named in the caption AND the post tagged with the sport
@@ -407,6 +411,13 @@ app.get("/api/oriane/clips", async (req, res) => {
     }
     clips = clips.map((c) => ({ ...c, foundBy: "caption" }));
 
+    // Nothing about the sport: say how many posts name the place at all, so an empty panel is explained
+    let namedElsewhere = 0;
+    if (area && sportHashtags && !clips.length && captions.length === 1)
+      namedElsewhere = (
+        await orianeSearch(apiKey, { caption: { includesExactly: { values: apos(captions), operator: "or" } } }, "and", 50)
+      ).length;
+
     // Area mode (typed searches): also pull sport-tagged posts geotagged around the place,
     // so hikes in the same area are found even when the caption never names it.
     let place = null;
@@ -439,7 +450,7 @@ app.get("/api/oriane/clips", async (req, res) => {
       while (queues.some((q) => q.length)) for (const q of queues) if (q.length) clips.push(q.shift());
     }
 
-    const body = { clips, matchedQuery, place: place && { name: place.name } };
+    const body = { clips, matchedQuery, namedElsewhere, place: place && { name: place.name } };
     clipCache.set(cacheKey, { cachedAt: Date.now(), body });
     return res.json({ ...body, cached: false });
   } catch (err) {
@@ -484,11 +495,11 @@ app.get("/api/oriane/tips", async (req, res) => {
     const tagOf = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
     const searches = [];
     if (route) {
-      searches.push({ about: route, isRoute: true, f: { caption: { includesExactly: { values: [...new Set([route, short])], operator: "or" } } } });
+      searches.push({ about: route, isRoute: true, f: { caption: { includesExactly: { values: apos([route, short]), operator: "or" } } } });
       searches.push({ about: route, isRoute: true, f: { hashtags: { includesFuzzy: { values: [...new Set([tagOf(route), tagOf(short)])], operator: "or" } } } });
     }
     if (place && place.toLowerCase() !== route.toLowerCase())
-      searches.push({ about: place, isRoute: false, f: { caption: { includesExactly: { values: [place], operator: "or" } } } });
+      searches.push({ about: place, isRoute: false, f: { caption: { includesExactly: { values: apos([place]), operator: "or" } } } });
     const results = await Promise.all(searches.map((x) => orianeSearch(apiKey, x.f, "and", 50).catch(() => [])));
     for (let si = 0; si < searches.length; si++) {
       const { about: routeAbout, isRoute: routeSearch } = searches[si];
@@ -781,7 +792,7 @@ async function measureClimb(q, sport) {
       const found = await orianeSearch(
         apiKey,
         {
-          caption: { includesExactly: { values: [name], operator: "or" } },
+          caption: { includesExactly: { values: apos([name]), operator: "or" } },
           hashtags: { includesFuzzy: { values: SPORT_HASHTAGS[sport], operator: "or" } },
         },
         "and",
