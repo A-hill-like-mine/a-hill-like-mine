@@ -135,6 +135,32 @@ app.get("/api/youtube/search", async (req, res) => {
   }
 });
 
+// Home address -> coordinates (UAE only), used to sort local hills by distance
+const homeCache = new Map();
+app.get("/api/geocode", async (req, res) => {
+  const q = String(req.query.q || "").trim();
+  if (!q) return res.status(400).json({ error: "Type an address or area." });
+  const key = q.toLowerCase();
+  if (homeCache.has(key)) return res.json(homeCache.get(key));
+  try {
+    const r = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ae&q=${encodeURIComponent(q)}`,
+      { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
+    );
+    const [hit] = r.ok ? await r.json() : [];
+    if (!hit) return res.status(404).json({ error: `Couldn't find "${q}" in the UAE.` });
+    const body = {
+      lat: Number(hit.lat),
+      lon: Number(hit.lon),
+      label: hit.display_name.split(",").slice(0, 2).join(",").trim(),
+    };
+    homeCache.set(key, body);
+    return res.json(body);
+  } catch (err) {
+    return res.status(502).json({ error: "Address lookup failed.", detail: String(err) });
+  }
+});
+
 app.get("/api/oriane/clips", async (req, res) => {
   const apiKey = process.env.ORIANE_API_KEY;
   if (!apiKey) {

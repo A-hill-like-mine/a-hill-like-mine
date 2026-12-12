@@ -16,6 +16,8 @@ export interface ClimbProfile {
   /** Exact caption phrases to search instead of orianeQuery */
   orianeCaptions?: string[];
   summitM?: number;
+  /** Foot of the climb [lat, lon], from the measured OSM route */
+  start?: [number, number];
   /** Real elevation samples (meters above start) spaced evenly along the climb */
   profileMeters: number[];
 }
@@ -116,6 +118,7 @@ export const LOCAL_HILLS: ClimbProfile[] = [
     location: "Ras Al Khaimah",
     country: "UAE",
     sports: ["cycling", "running", "hiking"],
+    start: [25.80003, 56.00006],
     distanceKm: 19.0,
     elevationGainM: 1330,
     avgGradePct: 6.7,
@@ -133,6 +136,7 @@ export const LOCAL_HILLS: ClimbProfile[] = [
     location: "Al Ain",
     country: "UAE",
     sports: ["cycling", "running"],
+    start: [24.10234, 55.74947],
     distanceKm: 12.5,
     elevationGainM: 842,
     avgGradePct: 6.6,
@@ -150,6 +154,7 @@ export const LOCAL_HILLS: ClimbProfile[] = [
     location: "Ras Al Khaimah · from Wadi Shawka Dam",
     country: "UAE",
     sports: ["hiking", "running"],
+    start: [25.10565, 56.04254],
     distanceKm: 2.8,
     elevationGainM: 248,
     avgGradePct: 6.0,
@@ -167,6 +172,7 @@ export const LOCAL_HILLS: ClimbProfile[] = [
     location: "Hatta, Dubai · from Hatta Wadi Hub",
     country: "UAE",
     sports: ["hiking", "running"],
+    start: [24.81411, 56.15996],
     distanceKm: 3.1,
     elevationGainM: 332,
     avgGradePct: 10.6,
@@ -180,43 +186,64 @@ export const LOCAL_HILLS: ClimbProfile[] = [
   },
 ];
 
+export type LatLon = [number, number];
+
+export function distanceKm(a: LatLon, b: LatLon): number {
+  const rad = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * rad;
+  const dLon = (b[1] - a[1]) * rad;
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(h));
+}
+
+/** Hills further apart than this can't be combined into one session */
+export const MAX_SESSION_SPREAD_KM = 40;
+
 export interface MatchResult {
   hill: ClimbProfile;
   score: number;
   summary: string;
+  fromHomeKm?: number;
 }
 
-export function matchLocalHills(target: ClimbProfile, sport: Sport): MatchResult[] {
+export function matchLocalHills(target: ClimbProfile, sport: Sport, home?: LatLon | null): MatchResult[] {
   const candidates = LOCAL_HILLS.filter((h) => h.sports.includes(sport));
   const pool = candidates.length > 0 ? candidates : LOCAL_HILLS;
 
-  return pool
-    .map((hill) => {
-      const gainRatio = Math.min(hill.elevationGainM, target.elevationGainM) /
-        Math.max(hill.elevationGainM, target.elevationGainM);
-      const gradeRatio = Math.min(hill.avgGradePct, target.avgGradePct) /
-        Math.max(hill.avgGradePct, target.avgGradePct);
-      const distRatio = Math.min(hill.distanceKm, target.distanceKm) /
-        Math.max(hill.distanceKm, target.distanceKm);
+  const results = pool.map((hill) => {
+    const gainRatio = Math.min(hill.elevationGainM, target.elevationGainM) /
+      Math.max(hill.elevationGainM, target.elevationGainM);
+    const gradeRatio = Math.min(hill.avgGradePct, target.avgGradePct) /
+      Math.max(hill.avgGradePct, target.avgGradePct);
+    const distRatio = Math.min(hill.distanceKm, target.distanceKm) /
+      Math.max(hill.distanceKm, target.distanceKm);
 
-      const score = Math.round((gainRatio * 0.45 + gradeRatio * 0.4 + distRatio * 0.15) * 100);
-      const gradeDiff = +(hill.avgGradePct - target.avgGradePct).toFixed(1);
-      const summary =
-        Math.abs(gradeDiff) <= 1.2
-          ? "Similar average gradient"
-          : gradeDiff < 0
-            ? `${Math.abs(gradeDiff)}% gentler than target`
-            : `${gradeDiff}% steeper than target`;
+    const score = Math.round((gainRatio * 0.45 + gradeRatio * 0.4 + distRatio * 0.15) * 100);
+    const gradeDiff = +(hill.avgGradePct - target.avgGradePct).toFixed(1);
+    const summary =
+      Math.abs(gradeDiff) <= 1.2
+        ? "Similar average gradient"
+        : gradeDiff < 0
+          ? `${Math.abs(gradeDiff)}% gentler than target`
+          : `${gradeDiff}% steeper than target`;
+    const fromHomeKm = home && hill.start ? Math.round(distanceKm(home, hill.start)) : undefined;
 
-      return { hill, score, summary };
-    })
-    .sort((a, b) => b.score - a.score);
+    return { hill, score, summary, fromHomeKm };
+  });
+
+  // With a home location, rank by shape match (70%) and closeness (30%, zero beyond 300 km)
+  const rank = (m: MatchResult) =>
+    m.fromHomeKm === undefined ? m.score : m.score * 0.7 + Math.max(0, 1 - m.fromHomeKm / 300) * 30;
+  return results.sort((a, b) => rank(b) - rank(a));
 }
 
 export interface SessionBlock {
   label: string;
   hill: ClimbProfile;
   repeats: number;
+  /** Shown instead of "N× hill" for partial climbs */
+  title: string;
   elevationGainM: number;
   distanceKm: number;
   purpose: string;
@@ -228,88 +255,93 @@ export interface TrainingSessionPlan {
   totalElevationM: number;
   totalDistanceKm: number;
   coveragePct: number;
+  /** Furthest distance between two hills in the session (0 = one hill) */
+  spreadKm: number;
 }
 
-export function buildCombinedSession(target: ClimbProfile, sport: Sport): TrainingSessionPlan {
-  const ranked = matchLocalHills(target, sport);
-  const steepest = [...ranked].sort((a, b) => b.hill.avgGradePct - a.hill.avgGradePct)[0].hill;
-  const longest = [...ranked].sort((a, b) => b.hill.distanceKm - a.hill.distanceKm)[0].hill;
+function fullBlock(label: string, hill: ClimbProfile, repeats: number, purpose: string): SessionBlock {
+  return {
+    label,
+    hill,
+    repeats,
+    title: `${repeats}× ${hill.name}`,
+    elevationGainM: repeats * hill.elevationGainM,
+    distanceKm: +(repeats * hill.distanceKm).toFixed(1),
+    purpose,
+  };
+}
 
-  if (steepest.id === longest.id) {
-    const repeats = Math.max(1, Math.floor(target.elevationGainM / steepest.elevationGainM));
-    const mainGain = repeats * steepest.elevationGainM;
-    const blocks: SessionBlock[] = [
-      {
-        label: "Block 1 · Main climb repeats",
-        hill: steepest,
-        repeats,
-        elevationGainM: mainGain,
-        distanceKm: +(repeats * steepest.distanceKm).toFixed(1),
-        purpose: `Matches ${target.name} climbing load on the closest available local grade`,
-      },
-    ];
-    // One hill can't cover the target alone: top up with the next best-matching hill
-    const remainingGain = target.elevationGainM - mainGain;
-    const second = ranked.find((m) => m.hill.id !== steepest.id)?.hill;
-    if (second && remainingGain > target.elevationGainM * 0.1) {
-      const topUp = Math.max(1, Math.round(remainingGain / second.elevationGainM));
+/** Shortest top section of a hill that gives at least `gainM` of climbing, from its measured profile */
+function topSection(hill: ClimbProfile, gainM: number): { distanceKm: number; gainM: number } {
+  const p = hill.profileMeters;
+  const step = hill.distanceKm / (p.length - 1);
+  const top = p[p.length - 1];
+  let i = p.length - 2;
+  while (i > 0 && top - p[i] < gainM) i--;
+  return { distanceKm: +((p.length - 1 - i) * step).toFixed(1), gainM: Math.round(top - p[i]) };
+}
+
+export function buildCombinedSession(
+  target: ClimbProfile,
+  sport: Sport,
+  home?: LatLon | null
+): TrainingSessionPlan {
+  const ranked = matchLocalHills(target, sport, home);
+  const anchor = ranked[0].hill;
+  const repeats = Math.max(1, Math.floor(target.elevationGainM / anchor.elevationGainM));
+  const blocks: SessionBlock[] = [
+    fullBlock(
+      "Block 1 · Main climb",
+      anchor,
+      repeats,
+      `Closest match to ${target.name}: ${anchor.distanceKm} km at ${anchor.avgGradePct}%`
+    ),
+  ];
+  let spreadKm = 0;
+
+  const remainingGain = target.elevationGainM - blocks[0].elevationGainM;
+  if (remainingGain > target.elevationGainM * 0.1) {
+    // Only combine hills close enough to ride/drive between in one session
+    const partner = ranked.find(
+      (m) =>
+        m.hill.id !== anchor.id &&
+        m.hill.start &&
+        anchor.start &&
+        distanceKm(m.hill.start, anchor.start) <= MAX_SESSION_SPREAD_KM
+    )?.hill;
+    if (partner && partner.start && anchor.start) {
+      const topUp = Math.max(1, Math.round(remainingGain / partner.elevationGainM));
+      spreadKm = Math.round(distanceKm(partner.start, anchor.start));
+      blocks.push(
+        fullBlock(
+          "Block 2 · Nearby top-up",
+          partner,
+          topUp,
+          `${spreadKm} km from ${anchor.name}; covers the last ${remainingGain} m`
+        )
+      );
+    } else {
+      // No other hill nearby: go back down and climb the top part of the same hill again
+      const section = topSection(anchor, remainingGain);
       blocks.push({
-        label: "Block 2 · Top-up climb",
-        hill: second,
-        repeats: topUp,
-        elevationGainM: topUp * second.elevationGainM,
-        distanceKm: +(topUp * second.distanceKm).toFixed(1),
-        purpose: `Covers the last ${remainingGain} m of ${target.name} (${second.distanceKm} km at ${second.avgGradePct}%)`,
+        label: "Block 2 · Top-section repeat",
+        hill: anchor,
+        repeats: 1,
+        title: `Top ${section.distanceKm} km of ${anchor.name}`,
+        elevationGainM: section.gainM,
+        distanceKm: section.distanceKm,
+        purpose: `No other hill within ${MAX_SESSION_SPREAD_KM} km, so descend ${section.distanceKm} km and climb it again`,
       });
     }
-    const totalElevationM = blocks.reduce((sum, b) => sum + b.elevationGainM, 0);
-    return {
-      target,
-      blocks,
-      totalElevationM,
-      totalDistanceKm: +blocks.reduce((sum, b) => sum + b.distanceKm, 0).toFixed(1),
-      coveragePct: Math.min(100, Math.round((totalElevationM / target.elevationGainM) * 100)),
-    };
-  }
-
-  const steepRepeats = Math.max(
-    1,
-    Math.min(4, Math.round((target.elevationGainM * 0.6) / steepest.elevationGainM))
-  );
-  const steepGain = steepRepeats * steepest.elevationGainM;
-  const remainingGain = Math.max(0, target.elevationGainM - steepGain);
-  const finishRepeats = remainingGain > 0 ? Math.max(1, Math.round(remainingGain / longest.elevationGainM)) : 0;
-
-  const blocks: SessionBlock[] = [
-    {
-      label: "Block 1 · Steep gradient repeats",
-      hill: steepest,
-      repeats: steepRepeats,
-      elevationGainM: steepGain,
-      distanceKm: +(steepRepeats * steepest.distanceKm).toFixed(1),
-      purpose: `Builds leg strength at ${steepest.avgGradePct}% avg (max ${steepest.maxGradePct}%)`,
-    },
-  ];
-
-  if (finishRepeats > 0) {
-    blocks.push({
-      label: "Block 2 · Longer steady finish",
-      hill: longest,
-      repeats: finishRepeats,
-      elevationGainM: finishRepeats * longest.elevationGainM,
-      distanceKm: +(finishRepeats * longest.distanceKm).toFixed(1),
-      purpose: `Adds sustained climbing volume on fatigued legs (${longest.distanceKm} km at ${longest.avgGradePct}%)`,
-    });
   }
 
   const totalElevationM = blocks.reduce((sum, b) => sum + b.elevationGainM, 0);
-  const totalDistanceKm = +blocks.reduce((sum, b) => sum + b.distanceKm, 0).toFixed(1);
-
   return {
     target,
     blocks,
     totalElevationM,
-    totalDistanceKm,
+    totalDistanceKm: +blocks.reduce((sum, b) => sum + b.distanceKm, 0).toFixed(1),
     coveragePct: Math.min(100, Math.round((totalElevationM / target.elevationGainM) * 100)),
+    spreadKm,
   };
 }

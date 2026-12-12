@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bike, Clock, ExternalLink, Eye, Footprints, Mountain, Play, Search, Video, X } from "lucide-react";
+import { Bike, Clock, ExternalLink, Eye, Footprints, LocateFixed, MapPin, Mountain, Play, Search, Video, X } from "lucide-react";
 import {
   buildCombinedSession,
   ClimbProfile,
@@ -414,9 +414,7 @@ function SessionBar({ plan }: { plan: TrainingSessionPlan }) {
           className={`session-seg seg-${i % 2}`}
           style={{ flexGrow: block.elevationGainM / total }}
         >
-          <span>
-            {block.repeats}× {block.hill.name}
-          </span>
+          <span>{block.title}</span>
           <span className="seg-meta">+{block.elevationGainM} m</span>
         </div>
       ))}
@@ -456,7 +454,103 @@ function StoryPanel({
           </span>
         </div>
         <SessionBar plan={plan} />
+        <p className="story-note">
+          {plan.blocks.length < 2
+            ? "One hill, one trip."
+            : plan.spreadKm > 0
+              ? `Both hills are ${plan.spreadKm} km apart, close enough for one trip.`
+              : "No other hill is close enough, so you climb the top part again."}
+        </p>
       </div>
+    </div>
+  );
+}
+
+interface HomeLocation {
+  lat: number;
+  lon: number;
+  label: string;
+}
+
+function LocationBar({
+  home,
+  onChange,
+}: {
+  home: HomeLocation | null;
+  onChange: (home: HomeLocation | null) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const lookUp = async (q: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Couldn't find that address");
+      onChange(data);
+      setDraft("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't find that address");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const useDevice = () => {
+    if (!navigator.geolocation) return setError("This browser can't share its location.");
+    setBusy(true);
+    setError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        onChange({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: "your current location" });
+        setBusy(false);
+      },
+      () => {
+        setError("Location not shared. Type your area instead.");
+        setBusy(false);
+      },
+      { timeout: 10000 }
+    );
+  };
+
+  return (
+    <div className="location-bar">
+      <MapPin size={16} className="location-icon" aria-hidden="true" />
+      {home ? (
+        <>
+          <span className="location-label">
+            Training from <strong>{home.label}</strong>
+          </span>
+          <button type="button" className="location-link" onClick={() => onChange(null)}>
+            Change
+          </button>
+        </>
+      ) : (
+        <form
+          className="location-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (draft.trim()) lookUp(draft.trim());
+          }}
+        >
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Where do you live? e.g. Dubai Marina"
+            aria-label="Your home address or area"
+          />
+          <button type="submit" className="location-btn" disabled={busy || !draft.trim()}>
+            Set
+          </button>
+          <button type="button" className="location-btn ghost" onClick={useDevice} disabled={busy}>
+            <LocateFixed size={14} /> Use my location
+          </button>
+        </form>
+      )}
+      {error && <span className="location-error">{error}</span>}
     </div>
   );
 }
@@ -564,7 +658,24 @@ export function App() {
     );
   }, [availableTargets, targetId]);
 
-  const localMatches = useMemo(() => matchLocalHills(target, sport), [target, sport]);
+  const [home, setHome] = useState<HomeLocation | null>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("ahlm-home") || "null");
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    if (home) localStorage.setItem("ahlm-home", JSON.stringify(home));
+    else localStorage.removeItem("ahlm-home");
+  }, [home]);
+  const homeLatLon: [number, number] | null = home ? [home.lat, home.lon] : null;
+
+  const localMatches = useMemo(
+    () => matchLocalHills(target, sport, homeLatLon),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [target, sport, home]
+  );
   const [selectedLocalId, setSelectedLocalId] = useState<string>(localMatches[0]?.hill.id ?? "");
 
   const selectedLocal = useMemo(() => {
@@ -575,7 +686,11 @@ export function App() {
     );
   }, [localMatches, selectedLocalId]);
 
-  const sessionPlan = useMemo(() => buildCombinedSession(target, sport), [target, sport]);
+  const sessionPlan = useMemo(
+    () => buildCombinedSession(target, sport, homeLatLon),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [target, sport, home]
+  );
 
   useEffect(() => {
     fetch("/api/health")
@@ -641,6 +756,8 @@ export function App() {
         }
       />
 
+      <LocationBar home={home} onChange={setHome} />
+
       <section className="section scroll-target" id="target">
         <div className="grid-2">
           <div className="card target-card">
@@ -683,7 +800,7 @@ export function App() {
 
         <div className="grid-2">
           <div className="local-stack">
-            {localMatches.map(({ hill, score, summary }) => (
+            {localMatches.map(({ hill, score, summary, fromHomeKm }) => (
               <button
                 key={hill.id}
                 type="button"
@@ -696,6 +813,11 @@ export function App() {
                     <p className="muted">
                       {hill.location} · {hill.surface}
                     </p>
+                    {fromHomeKm !== undefined && (
+                      <p className="from-home">
+                        <MapPin size={13} /> {fromHomeKm} km from you
+                      </p>
+                    )}
                   </div>
                   <span className="match-badge">{score}% match</span>
                 </div>
@@ -747,9 +869,7 @@ export function App() {
             {sessionPlan.blocks.map((block) => (
               <div key={block.label} className="block-card">
                 <span className="block-label">{block.label}</span>
-                <h3>
-                  {block.repeats} × {block.hill.name}
-                </h3>
+                <h3>{block.title}</h3>
                 <p className="muted">
                   +{block.elevationGainM} m · {block.distanceKm} km · {block.hill.location}
                 </p>
