@@ -133,7 +133,7 @@ function SessionMap({ plan, pins }: { plan: TrainingSessionPlan; pins: LatLng[] 
       }
       const [from, to] = range(block);
       layers.push(
-        L.polyline(pathBetween(route, from, to), { color: i % 2 ? "#5f7aa8" : "#556b2f", weight: 6, opacity: 0.9 })
+        L.polyline(pathBetween(route, from, to), { color: i % 2 ? "#9aab6e" : "#556b2f", weight: 6, opacity: 0.9 })
       );
       const prev = plan.blocks[i - 1];
       if (prev && prev.hill.id !== block.hill.id) {

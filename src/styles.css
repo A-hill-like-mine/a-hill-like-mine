@@ -6,8 +6,8 @@
   --ink-line: #556b2f;
   --text-muted: #5f6775;
   --border: #e3e6eb;
-  --accent: #1b2b4b;
-  --accent-soft: rgba(27, 43, 75, 0.08);
+  --accent: #556b2f;
+  --accent-soft: rgba(85, 107, 47, 0.1);
   --accent-fg: #ffffff;
   --secondary-line: #8e98a8;
   --radius: 14px;
@@ -1102,7 +1102,7 @@ body {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: #1b2b4b;
+  background: #556b2f;
   color: #fff;
   font: 700 13px/1 inherit;
   border: 2px solid #fff;
