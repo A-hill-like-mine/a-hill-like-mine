@@ -511,3 +511,24 @@ body {
 .footer a:hover {
   text-decoration: underline;
 }
+
+.yt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.yt-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.yt-thumb {
+  width: 128px;
+  height: 72px;
+}

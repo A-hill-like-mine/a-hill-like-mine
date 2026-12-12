@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bike, ExternalLink, Eye, Footprints, Mountain, Video } from "lucide-react";
+import { Bike, Clock, ExternalLink, Eye, Footprints, Mountain, Play, Video } from "lucide-react";
 import {
   buildCombinedSession,
   ClimbProfile,
@@ -8,6 +8,7 @@ import {
   TARGET_CLIMBS,
 } from "./data/climbs";
 import { ElevationChart } from "./components/ElevationChart";
+import { getFullClimbVideos } from "./data/youtube";
 
 interface HealthResponse {
   ok: boolean;
@@ -68,6 +69,7 @@ function ClipFeedPanel({
   orianeConnected: boolean;
 }) {
   const [clips, setClips] = useState<OrianeClip[]>([]);
+  const youtubeVideos = getFullClimbVideos(climb.id, sport);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -186,6 +188,49 @@ function ClipFeedPanel({
               </div>
             </a>
           ))}
+        </div>
+      )}
+
+      {youtubeVideos.length > 0 && (
+        <div className="yt-section">
+          <h4 className="yt-title">
+            <Play size={15} />
+            Watch the full climb on YouTube
+          </h4>
+          <div className="clip-list">
+            {youtubeVideos.map((video) => (
+              <a
+                key={video.videoId}
+                className="clip-card yt-card"
+                href={`https://www.youtube.com/watch?v=${video.videoId}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <img
+                  className="clip-thumb yt-thumb"
+                  src={`https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`}
+                  alt={video.title}
+                  loading="lazy"
+                />
+                <div className="clip-body">
+                  <div className="clip-meta-top">
+                    <span className="platform-tag">YouTube</span>
+                    <span className="clip-creator">{video.channel}</span>
+                  </div>
+                  <p className="clip-caption">{video.title}</p>
+                  <div className="clip-meta-bottom">
+                    <span className="clip-stat">
+                      <Clock size={13} />
+                      {video.length}
+                    </span>
+                    <span className="clip-open">
+                      Watch <ExternalLink size={12} />
+                    </span>
+                  </div>
+                </div>
+              </a>
+            ))}
+          </div>
         </div>
       )}
     </div>
