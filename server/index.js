@@ -972,6 +972,7 @@ async function measureClimb(q, sport) {
     if (trailOpts.length >= 3) return { name: place.name, country: place.country, ...trailOpts[0], options: trailOpts };
   }
   const routes = [];
+  let rateLimited = false;
   const queue = [...candidates];
   const worker = async () => {
     for (let c = queue.shift(); c; c = queue.shift()) await routeFrom(c);
@@ -979,10 +980,17 @@ async function measureClimb(q, sport) {
   await Promise.all([worker(), worker(), worker()]);
   async function routeFrom(c) {
     try {
-      const r = await fetch(
-        `https://routing.openstreetmap.de/routed-${profile}/route/v1/driving/${c.p[1]},${c.p[0]};${top[1]},${top[0]}?overview=full&geometries=geojson&steps=true`,
-        { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
-      );
+      let r;
+      // The free routing server rate-limits bursts: wait and try again rather than lose this start
+      for (let attempt = 0; attempt < 4; attempt++) {
+        r = await fetch(
+          `https://routing.openstreetmap.de/routed-${profile}/route/v1/driving/${c.p[1]},${c.p[0]};${top[1]},${top[0]}?overview=full&geometries=geojson&steps=true`,
+          { headers: { "User-Agent": "a-hill-like-mine/1.0 (Gather the Feeds hackathon)" } }
+        );
+        if (r.status !== 429) break;
+        await new Promise((res) => setTimeout(res, 1500 * (attempt + 1)));
+      }
+      if (r.status === 429) rateLimited = true;
       const j = r.ok ? await r.json() : null;
       const route = j?.routes?.[0];
       const snap = j?.waypoints?.[1]?.distance ?? 1e9;
@@ -1159,7 +1167,8 @@ async function measureClimb(q, sport) {
     options.map(async (o) => (o.clipCount = await countClips(o.routeName || o.startName, !o.routeName)))
   );
   options.unshift(...trailOpts);
-  return { name: place.name, country: place.country, ...options[0], options };
+  // Routes lost to rate limiting: show this result but don't keep it, so the next search tries again
+  return { name: place.name, country: place.country, ...options[0], options, ...(rateLimited && { partial: true }) };
 
   function shape(pick) {
   const { E, pts, step, gain, dist } = pick;
@@ -1196,7 +1205,7 @@ app.get("/api/profile", async (req, res) => {
   if (hit && Date.now() - hit.at < PROFILE_TTL) return res.json(hit.body);
   try {
     const body = await measureClimb(q, sport);
-    if (!body.error) profileCache.set(key, { at: Date.now(), body });
+    if (!body.error && !body.partial) profileCache.set(key, { at: Date.now(), body });
     return res.status(body.error ? 404 : 200).json(body);
   } catch (err) {
     return res.status(502).json({ error: err instanceof Error ? err.message : "Could not measure this climb." });
@@ -1226,7 +1235,7 @@ async function warmUp() {
     if (profileCache.get(key) && Date.now() - profileCache.get(key).at < PROFILE_TTL) continue;
     try {
       const body = await measureClimb(q, sport);
-      if (!body.error) profileCache.set(key, { at: Date.now(), body });
+      if (!body.error && !body.partial) profileCache.set(key, { at: Date.now(), body });
     } catch {
       /* warm the next one */
     }
