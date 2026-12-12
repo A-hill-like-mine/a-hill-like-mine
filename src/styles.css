@@ -1385,3 +1385,15 @@ body {
   .local-stack { max-height: 460px; }
   .session-map { min-height: 300px; }
 }
+
+/* Two columns end level: the video panel takes the height of the card beside it and scrolls */
+@media (min-width: 821px) {
+  .grid-2 {
+    align-items: stretch;
+  }
+  .grid-2 > .oriane-slot {
+    height: 0;
+    min-height: max(100%, 460px);
+    max-height: none;
+  }
+}
