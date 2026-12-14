@@ -18,6 +18,7 @@ Workflow:
    ```bash
    npm ci
    npx tsc --noEmit
+   npm test
    npm run build
    ```
 3. Push your branch and open a pull request into **`dev`**.

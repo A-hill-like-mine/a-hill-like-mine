@@ -5,6 +5,7 @@
 ## How it was tested
 
 - [ ] `npx tsc --noEmit`
+- [ ] `npm test`
 - [ ] `npm run build`
 - [ ] Manual check in the browser (describe steps below)
 
